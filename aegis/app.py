@@ -76,9 +76,9 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
     install_error_handlers(app)
 
     def identity(request):
-        supplied = request.headers.get('authorization', '')
+        supplied = request.headers.get('authorization', '').encode('utf-8')
         for key, tenant in tenants.items():
-            if hmac.compare_digest(supplied, 'Bearer ' + key):
+            if hmac.compare_digest(supplied, ('Bearer ' + key).encode('utf-8')):
                 return tenant
         raise GatewayError(401, 'invalid_credentials', 'Invalid credentials', headers={'WWW-Authenticate': 'Bearer'})
 

@@ -1,4 +1,5 @@
 """Independent adapter and public error contract regression tests."""
+import asyncio
 import json
 import uuid
 
@@ -148,3 +149,44 @@ async def test_openapi_documents_error_schema():
         schema=(await c.get("/openapi.json")).json()
         response=schema["paths"]["/v1/chat/completions"]["post"]["responses"]["502"]
         assert response["content"]["application/json"]["schema"]["$ref"].endswith("/ErrorEnvelope")
+
+
+@pytest.mark.asyncio
+async def test_non_ascii_bearer_header_fails_with_controlled_401():
+    app=build(lambda req: (_ for _ in ()).throw(AssertionError("No upstream allowed")))
+    async with app.router.lifespan_context(app),client(app) as c:
+        r=await c.post("/v1/chat/completions",json=BODY,
+                       headers=[(b"authorization", b"Bearer \xff")])
+        check_error(r,401,"invalid_credentials")
+
+
+@pytest.mark.asyncio
+async def test_deadline_error_contract():
+    async def handler(req):
+        await asyncio.sleep(1)
+        return httpx.Response(200,json=synthetic_completion())
+    app=build(handler,request_timeout=0.05)
+    async with app.router.lifespan_context(app),client(app) as c:
+        r=await c.post("/v1/chat/completions",json=BODY,headers={"Authorization":"Bearer key"})
+        check_error(r,504,"deadline_exceeded")
+
+
+@pytest.mark.asyncio
+async def test_capacity_error_contract_preserves_retry_after():
+    entered,release=asyncio.Event(),asyncio.Event()
+    async def handler(req):
+        entered.set()
+        await release.wait()
+        return httpx.Response(200,json=synthetic_completion())
+    app=build(handler,global_limit=1)
+    async with app.router.lifespan_context(app),client(app) as c:
+        first=asyncio.create_task(c.post("/v1/chat/completions",json=BODY,
+                                        headers={"Authorization":"Bearer key"}))
+        await asyncio.wait_for(entered.wait(),1)
+        try:
+            r=await c.post("/v1/chat/completions",json=BODY,headers={"Authorization":"Bearer key"})
+            check_error(r,429,"capacity_exhausted")
+            assert r.headers["retry-after"]=="1"
+        finally:
+            release.set()
+        assert (await first).status_code==200
