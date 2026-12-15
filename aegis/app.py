@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import time
+import uuid
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Literal
@@ -20,6 +21,7 @@ from aegis.drain import DrainController, DrainMiddleware
 from aegis.health import ModelHealth
 from aegis.identity import OIDCSettings, JWKSVerifier
 from aegis.distributed import RedisSettings, RedisAdmission
+from aegis.budget import BudgetSettings, BudgetLedger, estimate_prompt
 from aegis.providers import Message, Provider, ProviderAdapter, ProviderRequest, OpenAIAdapter
 from aegis.errors import ErrorEnvelope, GatewayError, install_error_handlers
 from aegis.contracts import ProviderProtocolError, validate_completion, validated_sse
@@ -50,7 +52,7 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                probe_timeout=2.0, probe_max_age=45.0, probe_clock=time.monotonic,
                auth_mode=None, oidc_settings=None, tenant_policies=None,
                auth_transport=None, auth_clock=time.monotonic,
-               admission_mode=None, redis_settings=None):
+               admission_mode=None, redis_settings=None, budget_settings=None):
     if max_attempts < 1:
         raise ValueError('Attempt budget must be positive')
     if not math.isfinite(request_timeout) or request_timeout <= 0 or response_limit < 1 or stream_limit < 1:
@@ -118,6 +120,9 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                                                          os.getenv('AEGIS_REDIS_NAMESPACE', 'aegis'))
     elif redis_settings is not None or os.getenv('AEGIS_REDIS_URL'):
         raise ValueError('Redis configuration requires Redis admission mode')
+    budget_dsn = os.getenv('AEGIS_BUDGET_DSN')
+    if budget_settings is None and budget_dsn:
+        budget_settings = BudgetSettings(budget_dsn, os.getenv('AEGIS_PRICE_VERSION', 'v1'))
     drain = DrainController(drain_timeout, cancel_grace)
     drain_key = drain_key if drain_key is not None else os.getenv('AEGIS_DRAIN_KEY', '')
     if drain_key and (len(drain_key) < 32 or not drain_key.isascii() or any(c.isspace() for c in drain_key)):
@@ -149,6 +154,12 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                 app.state.distributed_admission = RedisAdmission(redis_client, redis_settings,
                                                                  tenant_limits, global_limit, lease_ttl_ms)
                 await app.state.distributed_admission.initialize()
+            if budget_settings is not None:
+                pool = await budget_settings.connect()
+                stack.push_async_callback(pool.close)
+                app.state.budget_ledger = BudgetLedger(pool, budget_settings)
+                if not await app.state.budget_ledger.ready():
+                    raise RuntimeError('Budget migration required')
             if not drain.tasks:
                 drain.accepting = True
             probe_task = None
@@ -170,6 +181,7 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
     app.state.drain = drain
     app.state.model_health = model_health
     app.state.distributed_admission = None
+    app.state.budget_ledger = None
     app.add_middleware(DrainMiddleware, controller=drain)
     install_error_handlers(app)
 
@@ -217,6 +229,8 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
         if eligible and redis_settings is not None:
             eligible = (app.state.distributed_admission is not None
                         and await app.state.distributed_admission.ready())
+        if eligible and budget_settings is not None:
+            eligible = app.state.budget_ledger is not None and await app.state.budget_ledger.ready()
         return JSONResponse({'status': 'routing_ready' if eligible else 'routing_unavailable'},
                             status_code=200 if eligible else 503)
 
@@ -242,13 +256,22 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
             return JSONResponse({'status': 'drained' if not remaining else 'drain_incomplete',
                                  'remaining': remaining}, status_code=200 if not remaining else 503)
 
-    @app.post('/v1/chat/completions', responses={status: {'model': ErrorEnvelope} for status in (401, 403, 422, 429, 502, 503, 504)})
+    @app.post('/v1/chat/completions', responses={status: {'model': ErrorEnvelope} for status in (401, 403, 409, 422, 429, 502, 503, 504)})
     async def chat(body: Completion, request: Request):
         tenant = await identity(request, 'aegis:inference')
         allowed = [p for p in providers if eligible_provider(p, tenant, body.classification)]
         if not allowed:
             raise GatewayError(503, 'no_eligible_provider', 'No eligible provider')
         request_id = request.state.request_id
+        ledger = app.state.budget_ledger
+        request_key = uuid.UUID(request_id)
+        if ledger is not None:
+            try:
+                request_key = uuid.UUID(request.headers.get('idempotency-key', ''))
+            except ValueError:
+                raise GatewayError(422, 'invalid_idempotency_key', 'A UUID Idempotency-Key is required') from None
+            if body.stream:
+                raise GatewayError(422, 'budget_stream_unsupported', 'Streaming is not yet supported with budget enforcement')
         started = time.monotonic()
         deadline = asyncio.get_running_loop().time() + request_timeout
         try:
@@ -282,13 +305,19 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                     outcome = 'neutral'
                     stream_owns_trial = False
                     upstream = None
+                    reservation = None
                     try:
                         # Stream both response types so a large JSON body is never
                         # eagerly buffered by the HTTP client.
+                        if ledger is not None:
+                            reservation = await ledger.reserve(tenant.name, request_key, p.name, p.model,
+                                                               estimate_prompt(body.messages), body.max_tokens)
                         upstream = await adapters[p.name].open(app.state.client, provider_request)
                         if upstream.status_code in (429, 500, 502, 503, 504):
                             outcome = 'failure'
                             audit(request_id, tenant, p.name, 'retryable_status', started)
+                            if reservation is not None:
+                                raise GatewayError(503, 'providers_unavailable', 'Provider unavailable; usage retained pending reconciliation')
                             continue
                         if upstream.status_code != 200:
                             if upstream.status_code >= 500:
@@ -327,6 +356,9 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                         except ProviderProtocolError:
                             outcome = 'failure'
                             raise GatewayError(502, 'provider_protocol_error', 'Invalid provider response')
+                        if reservation is not None:
+                            await ledger.settle(reservation, data.get('usage'))
+                            reservation = None
                         outcome = 'success'
                         audit(request_id, tenant, p.name, 'completed', started)
                         return JSONResponse(data, headers={'X-Request-ID':request_id, 'Cache-Control':'no-store'})
@@ -337,14 +369,24 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                     except httpx.RequestError:
                         outcome = 'failure'
                         audit(request_id, tenant, p.name, 'transport_error', started)
+                        if reservation is not None:
+                            raise GatewayError(503, 'providers_unavailable', 'Provider unavailable; usage retained pending reconciliation') from None
                         continue
                     finally:
                         try:
                             if upstream is not None:
                                 await close_response(upstream)
                         finally:
-                            if not stream_owns_trial:
-                                circuit.finish(trial, outcome)
+                            try:
+                                if reservation is not None:
+                                    # A failed settlement never releases the durable estimate.
+                                    try:
+                                        await ledger.settle(reservation, None)
+                                    except GatewayError:
+                                        log.warning('Usage reconciliation unavailable; reservation retained')
+                            finally:
+                                if not stream_owns_trial:
+                                    circuit.finish(trial, outcome)
                 raise GatewayError(503, 'providers_unavailable', 'Eligible providers unavailable')
         except TimeoutError:
             audit(request_id, tenant, None, 'request_deadline', started)
