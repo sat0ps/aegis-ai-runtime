@@ -54,11 +54,12 @@ async def test_deadline_does_not_reset_on_fallback():
     async def handler(req):
         seen.append(req.url.host)
         if len(seen) == 1:
-            await asyncio.sleep(0.04)
+            await asyncio.sleep(0.12)
             return httpx.Response(503)
-        await asyncio.sleep(0.5)
+        # Each attempt fits in a fresh 0.2 s budget, but their sum does not.
+        await asyncio.sleep(0.14)
         return good()
-    app = make(handler, request_timeout=0.15, global_limit=1)
+    app = make(handler, request_timeout=0.2, global_limit=1)
     async with app.router.lifespan_context(app), client(app) as c:
         r = await post(c, classification="public")
         assert r.status_code == 504
@@ -200,3 +201,38 @@ async def test_asgi_send_stall_is_bounded():
     with pytest.raises(TimeoutError):
         await stream({"type":"http","asgi":{"spec_version":"2.4"}}, receive, send)
     assert upstream.closed and released == [True] and events == ["stream_deadline"]
+
+
+@pytest.mark.asyncio
+async def test_nonstream_trickle_is_bounded_and_closed():
+    upstream = Chunks([b" "] * 50, delay=0.02)
+    seen = []
+    def handler(req):
+        seen.append(req.url.host)
+        if len(seen) == 1:
+            return httpx.Response(200, stream=upstream)
+        return good()
+    app = make(handler, request_timeout=0.12, global_limit=1)
+    async with app.router.lifespan_context(app), client(app) as c:
+        assert (await post(c, classification="public")).status_code == 504
+        assert upstream.closed
+        assert seen == ["local"]
+        assert (await post(c)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_asgi_disconnect_releases_upstream_and_admission():
+    upstream = Chunks([b"data: x\n\n"])
+    response = httpx.Response(200, stream=upstream)
+    response.request = httpx.Request("POST", "http://local")
+    released, events = [], []
+    stream = BoundedStream(response, deadline=asyncio.get_running_loop().time()+1,
+                           limit=100, release=lambda: released.append(True), audit=events.append)
+    async def send(message):
+        raise OSError("client disconnected")
+    async def receive():
+        await asyncio.sleep(1)
+    from starlette.requests import ClientDisconnect
+    with pytest.raises(ClientDisconnect):
+        await stream({"type":"http","asgi":{"spec_version":"2.4"}}, receive, send)
+    assert upstream.closed and released == [True] and events == ["stream_interrupted"]
