@@ -32,19 +32,19 @@
   {
     "key": "EPIC-02.01",
     "title": "[P0] EPIC-02.01: Harden versioned model API and provider adapters",
-    "body": "## Scope\nHarden versioned model API and provider adapters.\n\n## Acceptance criteria\n- Document supported OpenAI request/response subset; implement typed provider interface, stable error schema and compatibility tests.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "body": "## Scope\nHarden versioned model API and provider adapters.\n\n## Acceptance criteria\n- Document supported OpenAI request/response subset; implement typed provider interface, stable error schema and compatibility tests.\n- Link implementation, actual test results and limitations.\n\n## Production hardening acceptance criteria\n- [ ] Validate successful non-streaming upstream responses against typed schemas, including choices, finish reasons, model alias and usage when present; reject malformed JSON, invalid fields and oversized bodies without exposing provider internals.\n- [ ] Validate SSE framing and supported event schemas incrementally; test malformed events, truncated streams and compatibility with documented OpenAI API subset.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
     "parent": "EPIC-02"
   },
   {
     "key": "EPIC-02.02",
     "title": "[P0] EPIC-02.02: Enforce bounded asynchronous request lifecycle",
-    "body": "## Scope\nEnforce bounded asynchronous request lifecycle.\n\n## Acceptance criteria\n- Add total deadlines, cancellation cleanup, response limits and global admission control; test timeout, disconnect and concurrency saturation.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "body": "## Scope\nEnforce bounded asynchronous request lifecycle.\n\n## Acceptance criteria\n- Add total deadlines, cancellation cleanup, response limits and global admission control; test timeout, disconnect and concurrency saturation.\n- Link implementation, actual test results and limitations.\n\n## Production hardening acceptance criteria\n- [ ] Enforce a monotonic end-to-end deadline across admission, retries, upstream I/O and streaming; an upstream that continuously emits small chunks must not bypass the total deadline.\n- [ ] Bound queues and apply backpressure; release admission leases and HTTP connections on timeout, cancellation, client disconnect and errors.\n- [ ] Implement graceful shutdown with readiness withdrawal, bounded drain and cancellation of remaining work; verify no leaked tasks or connections.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
     "parent": "EPIC-02"
   },
   {
     "key": "EPIC-02.03",
     "title": "[P0] EPIC-02.03: Implement resilient routing and accounting",
-    "body": "## Scope\nImplement resilient routing and accounting.\n\n## Acceptance criteria\n- Add policy-filtered balancing, retry budgets, circuit breaker state and ambiguous billing handling; test fallback denial, recovery and streaming interruption.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "body": "## Scope\nImplement resilient routing and accounting.\n\n## Acceptance criteria\n- Add policy-filtered balancing, retry budgets, circuit breaker state and ambiguous billing handling; test fallback denial, recovery and streaming interruption.\n- Link implementation, actual test results and limitations.\n\n## Production hardening acceptance criteria\n- [ ] Implement per-provider circuit breakers with closed/open/half-open transitions, bounded recovery probes, configurable failure thresholds and cooldown; avoid counting caller errors as provider failures.\n- [ ] Separate process liveness from readiness and upstream availability; use bounded, authenticated or synthetic provider probes as appropriate; exclude unhealthy providers without violating routing policy.\n- [ ] Enforce finite retry budgets across eligible providers; distinguish failures before and after streaming starts and never silently switch providers mid-stream.\n- [ ] Define idempotency and ambiguous retry semantics; deduplicate supported requests or explicitly document when duplicate provider billing cannot be prevented. Test recovery, retry exhaustion, breaker concurrency and readiness transitions.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
     "parent": "EPIC-02"
   },
   {
@@ -56,19 +56,19 @@
   {
     "key": "EPIC-03.01",
     "title": "[P0] EPIC-03.01: Validate OIDC access tokens and scopes",
-    "body": "## Scope\nValidate OIDC access tokens and scopes.\n\n## Acceptance criteria\n- Verify issuer, audience, signature, expiry and key rotation; test missing, malformed, expired and wrong-audience tokens.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "body": "## Scope\nValidate OIDC access tokens and scopes.\n\n## Acceptance criteria\n- Verify issuer, audience, signature, expiry and key rotation; test missing, malformed, expired and wrong-audience tokens.\n- Link implementation, actual test results and limitations.\n\n## Production hardening acceptance criteria\n- [ ] Replace static demo bearer keys in deployed mode with standard OAuth 2.0/OIDC access-token validation using a trusted issuer and JWKS; derive tenant identity and scopes from verified claims, not arbitrary request headers.\n- [ ] Test wrong issuer, audience, signature, algorithm, expiry, missing scopes and key rotation. Keep demo-key mode explicitly local-only; fail closed if identity verification is unavailable.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
     "parent": "EPIC-03"
   },
   {
     "key": "EPIC-03.02",
     "title": "[P0] EPIC-03.02: Persist tenant policy and usage reservations",
-    "body": "## Scope\nPersist tenant policy and usage reservations.\n\n## Acceptance criteria\n- Add PostgreSQL migrations and tenant-scoped queries; implement atomic reservations and reconciliation; prove rollback and cross-tenant denial.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "body": "## Scope\nPersist tenant policy and usage reservations.\n\n## Acceptance criteria\n- Add PostgreSQL migrations and tenant-scoped queries; implement atomic reservations and reconciliation; prove rollback and cross-tenant denial.\n- Link implementation, actual test results and limitations.\n\n## Production hardening acceptance criteria\n- [ ] Persist authoritative tenant routing policies, classification provenance, model price versions and token/expenditure limits.\n- [ ] Use atomic PostgreSQL reservations and reconciliation with idempotency keys; reserve conservative estimated usage before dispatch, reconcile actual usage after response, and handle missing usage, cancellation and ambiguous upstream billing without releasing spend prematurely.\n- [ ] Test concurrent reservations, rollback, duplicate requests, failed reconciliation and tenant isolation; distinguish estimated spend from actual billed spend.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
     "parent": "EPIC-03"
   },
   {
     "key": "EPIC-03.03",
     "title": "[P0] EPIC-03.03: Implement distributed admission and quotas",
-    "body": "## Scope\nImplement distributed admission and quotas.\n\n## Acceptance criteria\n- Redis-backed request and token limits; define outage behaviour; test multi-replica races, quota recovery and trusted classification provenance.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "body": "## Scope\nImplement distributed admission and quotas.\n\n## Acceptance criteria\n- Redis-backed request and token limits; define outage behaviour; test multi-replica races, quota recovery and trusted classification provenance.\n- Link implementation, actual test results and limitations.\n\n## Production hardening acceptance criteria\n- [ ] Enforce distributed per-tenant and global concurrency with Redis atomic operations and expiring, ownership-checked leases; ensure renewal/release does not remove another request's lease.\n- [ ] Enforce request and token rate limits across multiple gateway replicas; coordinate with durable budget reservations in #11 to prevent budget overshoot by race.\n- [ ] Resolve confidentiality using authenticated tenant policy and trusted classification provenance; caller labels may only make policy more restrictive, never authorise unapproved cloud routing. Unknown labels fail closed; document limitations of classification and DLP.\n- [ ] Define Redis outage, partition and lease expiry behaviour. Demonstrate two or more replicas enforcing the same limit, crash recovery, saturation and no unsafe fail-open.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
     "parent": "EPIC-03"
   },
   {
@@ -86,13 +86,13 @@
   {
     "key": "EPIC-04.02",
     "title": "[P0] EPIC-04.02: Connect private inference and approved cloud providers",
-    "body": "## Scope\nConnect private inference and approved cloud providers.\n\n## Acceptance criteria\n- Configure llama.cpp or approved equivalent; use synthetic prompts; verify explicit provider allowlists and no confidential cloud fallback.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "body": "## Scope\nConnect private inference and approved cloud providers.\n\n## Acceptance criteria\n- Configure llama.cpp or approved equivalent; use synthetic prompts; verify explicit provider allowlists and no confidential cloud fallback.\n- Link implementation, actual test results and limitations.\n\n## Production hardening acceptance criteria\n- [ ] Run live inference smoke tests against an approved real llama.cpp endpoint (and approved cloud endpoint only if available) using synthetic data; record exact model, quantisation, server and hardware configuration, request/response status, streaming and usage limitations.\n- [ ] Demonstrate that a private provider outage never sends confidential traffic to cloud. Capture observed upstream requests or equivalent network evidence; do not use employer data or credentials in evidence.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
     "parent": "EPIC-04"
   },
   {
     "key": "EPIC-04.03",
     "title": "[P0] EPIC-04.03: Run gateway conformance comparison",
-    "body": "## Scope\nRun gateway conformance comparison.\n\n## Acceptance criteria\n- Exercise direct, Aegis and Doubleword paths with identical requests and fault scenarios; preserve versions, raw results and limitations.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "body": "## Scope\nRun gateway conformance comparison.\n\n## Acceptance criteria\n- Exercise direct, Aegis and Doubleword paths with identical requests and fault scenarios; preserve versions, raw results and limitations.\n- Link implementation, actual test results and limitations.\n\n## Production hardening acceptance criteria\n- [ ] Compare direct inference, Aegis and a pinned Doubleword deployment on identical synthetic workloads; separate mock conformance results from real model measurements.\n- [ ] Record raw latency samples, p50/p95/p99, time to first token, throughput, error rates and resource usage with warm-up, sample counts and concurrency; report failed or unavailable paths honestly.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
     "parent": "EPIC-04"
   },
   {
@@ -176,7 +176,7 @@
   {
     "key": "EPIC-08.01",
     "title": "[P1] EPIC-08.01: Instrument end-to-end OpenTelemetry traces",
-    "body": "## Scope\nInstrument end-to-end OpenTelemetry traces.\n\n## Acceptance criteria\n- Correlate request, model, agent and tool spans; exclude sensitive payloads; test propagation and exporter failure.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "body": "## Scope\nInstrument end-to-end OpenTelemetry traces.\n\n## Acceptance criteria\n- Correlate request, model, agent and tool spans; exclude sensitive payloads; test propagation and exporter failure.\n- Link implementation, actual test results and limitations.\n\n## Production hardening acceptance criteria\n- [ ] Propagate correlation identifiers and trace context through provider attempts, retries, circuit breaker decisions, admission, quota reconciliation and SSE cancellation; use bounded-cardinality metrics and redact sensitive payloads and credentials.\n- [ ] Verify spans and metrics for success, timeout, fallback denial and provider recovery; observability failure must not bypass security policy.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
     "parent": "EPIC-08"
   },
   {
@@ -230,7 +230,7 @@
   {
     "key": "EPIC-10.02",
     "title": "[P1] EPIC-10.02: Run controlled fault injection and recovery",
-    "body": "## Scope\nRun controlled fault injection and recovery.\n\n## Acceptance criteria\n- Exercise provider 429/503, stream interruption, database outage and agent crash; record recovery, isolation and resource cleanup.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "body": "## Scope\nRun controlled fault injection and recovery.\n\n## Acceptance criteria\n- Exercise provider 429/503, stream interruption, database outage and agent crash; record recovery, isolation and resource cleanup.\n- Link implementation, actual test results and limitations.\n\n## Production hardening acceptance criteria\n- [ ] Exercise slow and trickling responses, mid-stream disconnect, circuit open/half-open recovery, unhealthy readiness, Redis outage, lease expiry, concurrent budget reservations and graceful shutdown.\n- [ ] Verify finite recovery and retry budgets, no cross-tenant leakage, correct resource release and auditable usage reconciliation. Record fault setup, expected versus actual outcome and raw evidence.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
     "parent": "EPIC-10"
   },
   {
@@ -248,7 +248,7 @@
   {
     "key": "EPIC-11.01",
     "title": "[P1] EPIC-11.01: Maintain threat model and data flow inventory",
-    "body": "## Scope\nMaintain threat model and data flow inventory.\n\n## Acceptance criteria\n- Document identities, egress, trust boundaries, sensitive fields, threat mitigations and residual risk; verify negative controls.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "body": "## Scope\nMaintain threat model and data flow inventory.\n\n## Acceptance criteria\n- Document identities, egress, trust boundaries, sensitive fields, threat mitigations and residual risk; verify negative controls.\n- Link implementation, actual test results and limitations.\n\n## Production hardening acceptance criteria\n- [ ] Document trust sources for classifications and identity, caller-controlled metadata, data egress constraints, fail-closed paths and residual risks of misclassification; never claim that labels alone detect confidential content.\n- [ ] Map controls to tests for spoofed tenant or classification headers, unauthorised fallback, quota abuse and identity failure; document assumptions and unresolved gaps.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
     "parent": "EPIC-11"
   },
   {
