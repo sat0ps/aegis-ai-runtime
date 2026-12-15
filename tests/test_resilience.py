@@ -6,6 +6,7 @@ import pytest
 
 from aegis.app import Provider, Tenant, create_app
 from aegis.resilience import CircuitBreaker
+from aegis.mock import synthetic_completion, synthetic_chunk, sse
 
 
 class Clock:
@@ -75,7 +76,7 @@ async def post(c, key="a", **body):
 
 
 def good():
-    return httpx.Response(200, json={"choices":[{"message":{"content":"ok"}}]})
+    return httpx.Response(200, json=synthetic_completion(content="ok"))
 
 
 @pytest.mark.asyncio
@@ -168,7 +169,7 @@ async def test_invalid_success_response_trips_circuit():
 async def test_upstream_stream_error_trips_circuit_without_replay():
     class Broken(httpx.AsyncByteStream):
         async def __aiter__(self):
-            yield b"data: partial\n\n"
+            yield sse(synthetic_chunk(content="partial"))
             raise httpx.ReadError("synthetic upstream error")
     seen = []
     def handler(req):

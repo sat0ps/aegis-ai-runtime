@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from aegis.resilience import CircuitBreaker
+from aegis.contracts import ProviderProtocolError, validate_completion, validated_sse
 from aegis.lifecycle import Admission, BoundedStream, ResponseTooLarge, bounded_bytes, close_response
 from pydantic import BaseModel, Field
 
@@ -156,7 +157,7 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                             audit(request_id, tenant, p.name, 'rejected', started)
                             raise HTTPException(502, 'Provider rejected request')
                         if body.stream:
-                            if 'text/event-stream' not in upstream.headers.get('content-type','').lower():
+                            if upstream.headers.get('content-type','').split(';', 1)[0].strip().lower() != 'text/event-stream':
                                 outcome = 'failure'
                                 raise HTTPException(502, 'Invalid stream content type')
 
@@ -172,6 +173,7 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                             response = BoundedStream(
                                 upstream, deadline=deadline, limit=stream_limit, release=release,
                                 audit=stream_audit,
+                                transform=lambda chunks: validated_sse(chunks, body.model),
                                 media_type='text/event-stream',
                                 headers={'X-Request-ID':request_id, 'Cache-Control':'no-store'})
                             upstream = None
@@ -182,13 +184,10 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                         async for chunk in bounded_bytes(upstream, response_limit):
                             raw.extend(chunk)
                         try:
-                            data = json.loads(raw)
-                            if not isinstance(data, dict) or not isinstance(data.get('choices'), list):
-                                raise ValueError('Unexpected completion format')
-                        except ValueError:
+                            data = validate_completion(raw, body.model)
+                        except ProviderProtocolError:
                             outcome = 'failure'
                             raise HTTPException(502, 'Invalid provider response')
-                        data['model'] = body.model
                         outcome = 'success'
                         audit(request_id, tenant, p.name, 'completed', started)
                         return JSONResponse(data, headers={'X-Request-ID':request_id, 'Cache-Control':'no-store'})
