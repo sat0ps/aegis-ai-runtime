@@ -1,0 +1,290 @@
+[
+  {
+    "key": "EPIC-01",
+    "title": "[P0] EPIC-01: Architecture and engineering foundations",
+    "body": "## Objective\nArchitecture and engineering foundations.\n\n## Dependencies\nNone\n\n## Work items\n- [ ] EPIC-01.01: Define service boundaries and architecture decisions\n- [ ] EPIC-01.02: Establish reproducible development environment\n- [ ] EPIC-01.03: Establish contribution and verification standards\n\n## Exit gate\nAll child acceptance criteria verified; code, tests and raw evidence linked; known limitations documented. Do not close for scaffolding alone.",
+    "parent": null
+  },
+  {
+    "key": "EPIC-01.01",
+    "title": "[P0] EPIC-01.01: Define service boundaries and architecture decisions",
+    "body": "## Scope\nDefine service boundaries and architecture decisions.\n\n## Acceptance criteria\n- Document API, policy, inference, tools and runtime boundaries; record rejected alternatives and trust assumptions; version ADRs.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-01"
+  },
+  {
+    "key": "EPIC-01.02",
+    "title": "[P0] EPIC-01.02: Establish reproducible development environment",
+    "body": "## Scope\nEstablish reproducible development environment.\n\n## Acceptance criteria\n- Pin dependency resolution; document Python support; run clean-environment install and tests; publish reproducible commands.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-01"
+  },
+  {
+    "key": "EPIC-01.03",
+    "title": "[P0] EPIC-01.03: Establish contribution and verification standards",
+    "body": "## Scope\nEstablish contribution and verification standards.\n\n## Acceptance criteria\n- Define PR checklist, evidence schema and definition of done; distinguish planned, simulated and live verification.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-01"
+  },
+  {
+    "key": "EPIC-02",
+    "title": "[P0] EPIC-02: Backend API and model gateway",
+    "body": "## Objective\nBackend API and model gateway.\n\n## Dependencies\nEPIC-01\n\n## Work items\n- [ ] EPIC-02.01: Harden versioned model API and provider adapters\n- [ ] EPIC-02.02: Enforce bounded asynchronous request lifecycle\n- [ ] EPIC-02.03: Implement resilient routing and accounting\n\n## Exit gate\nAll child acceptance criteria verified; code, tests and raw evidence linked; known limitations documented. Do not close for scaffolding alone.",
+    "parent": null
+  },
+  {
+    "key": "EPIC-02.01",
+    "title": "[P0] EPIC-02.01: Harden versioned model API and provider adapters",
+    "body": "## Scope\nHarden versioned model API and provider adapters.\n\n## Acceptance criteria\n- Document supported OpenAI request/response subset; implement typed provider interface, stable error schema and compatibility tests.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-02"
+  },
+  {
+    "key": "EPIC-02.02",
+    "title": "[P0] EPIC-02.02: Enforce bounded asynchronous request lifecycle",
+    "body": "## Scope\nEnforce bounded asynchronous request lifecycle.\n\n## Acceptance criteria\n- Add total deadlines, cancellation cleanup, response limits and global admission control; test timeout, disconnect and concurrency saturation.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-02"
+  },
+  {
+    "key": "EPIC-02.03",
+    "title": "[P0] EPIC-02.03: Implement resilient routing and accounting",
+    "body": "## Scope\nImplement resilient routing and accounting.\n\n## Acceptance criteria\n- Add policy-filtered balancing, retry budgets, circuit breaker state and ambiguous billing handling; test fallback denial, recovery and streaming interruption.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-02"
+  },
+  {
+    "key": "EPIC-03",
+    "title": "[P0] EPIC-03: Identity, security and multi-tenancy",
+    "body": "## Objective\nIdentity, security and multi-tenancy.\n\n## Dependencies\nEPIC-01, EPIC-02\n\n## Work items\n- [ ] EPIC-03.01: Validate OIDC access tokens and scopes\n- [ ] EPIC-03.02: Persist tenant policy and usage reservations\n- [ ] EPIC-03.03: Implement distributed admission and quotas\n\n## Exit gate\nAll child acceptance criteria verified; code, tests and raw evidence linked; known limitations documented. Do not close for scaffolding alone.",
+    "parent": null
+  },
+  {
+    "key": "EPIC-03.01",
+    "title": "[P0] EPIC-03.01: Validate OIDC access tokens and scopes",
+    "body": "## Scope\nValidate OIDC access tokens and scopes.\n\n## Acceptance criteria\n- Verify issuer, audience, signature, expiry and key rotation; test missing, malformed, expired and wrong-audience tokens.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-03"
+  },
+  {
+    "key": "EPIC-03.02",
+    "title": "[P0] EPIC-03.02: Persist tenant policy and usage reservations",
+    "body": "## Scope\nPersist tenant policy and usage reservations.\n\n## Acceptance criteria\n- Add PostgreSQL migrations and tenant-scoped queries; implement atomic reservations and reconciliation; prove rollback and cross-tenant denial.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-03"
+  },
+  {
+    "key": "EPIC-03.03",
+    "title": "[P0] EPIC-03.03: Implement distributed admission and quotas",
+    "body": "## Scope\nImplement distributed admission and quotas.\n\n## Acceptance criteria\n- Redis-backed request and token limits; define outage behaviour; test multi-replica races, quota recovery and trusted classification provenance.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-03"
+  },
+  {
+    "key": "EPIC-04",
+    "title": "[P0] EPIC-04: Doubleword and hybrid inference",
+    "body": "## Objective\nDoubleword and hybrid inference.\n\n## Dependencies\nEPIC-02, EPIC-03\n\n## Work items\n- [ ] EPIC-04.01: Integrate a pinned Doubleword release\n- [ ] EPIC-04.02: Connect private inference and approved cloud providers\n- [ ] EPIC-04.03: Run gateway conformance comparison\n\n## Exit gate\nAll child acceptance criteria verified; code, tests and raw evidence linked; known limitations documented. Do not close for scaffolding alone.",
+    "parent": null
+  },
+  {
+    "key": "EPIC-04.01",
+    "title": "[P0] EPIC-04.01: Integrate a pinned Doubleword release",
+    "body": "## Scope\nIntegrate a pinned Doubleword release.\n\n## Acceptance criteria\n- Review upstream licence and interface; add reproducible deployment/configuration and smoke tests; do not claim unsupported capabilities.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-04"
+  },
+  {
+    "key": "EPIC-04.02",
+    "title": "[P0] EPIC-04.02: Connect private inference and approved cloud providers",
+    "body": "## Scope\nConnect private inference and approved cloud providers.\n\n## Acceptance criteria\n- Configure llama.cpp or approved equivalent; use synthetic prompts; verify explicit provider allowlists and no confidential cloud fallback.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-04"
+  },
+  {
+    "key": "EPIC-04.03",
+    "title": "[P0] EPIC-04.03: Run gateway conformance comparison",
+    "body": "## Scope\nRun gateway conformance comparison.\n\n## Acceptance criteria\n- Exercise direct, Aegis and Doubleword paths with identical requests and fault scenarios; preserve versions, raw results and limitations.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-04"
+  },
+  {
+    "key": "EPIC-05",
+    "title": "[P0] EPIC-05: Secure MCP gateway",
+    "body": "## Objective\nSecure MCP gateway.\n\n## Dependencies\nEPIC-02, EPIC-03\n\n## Work items\n- [ ] EPIC-05.01: Implement Streamable HTTP MCP transport\n- [ ] EPIC-05.02: Enforce tool-level authorisation and approval\n- [ ] EPIC-05.03: Register and exercise synthetic engineering tools\n\n## Exit gate\nAll child acceptance criteria verified; code, tests and raw evidence linked; known limitations documented. Do not close for scaffolding alone.",
+    "parent": null
+  },
+  {
+    "key": "EPIC-05.01",
+    "title": "[P0] EPIC-05.01: Implement Streamable HTTP MCP transport",
+    "body": "## Scope\nImplement Streamable HTTP MCP transport.\n\n## Acceptance criteria\n- Pin protocol and SDK; support initialise, tools/list and tools/call; validate protocol errors and session lifecycle with client contract tests.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-05"
+  },
+  {
+    "key": "EPIC-05.02",
+    "title": "[P0] EPIC-05.02: Enforce tool-level authorisation and approval",
+    "body": "## Scope\nEnforce tool-level authorisation and approval.\n\n## Acceptance criteria\n- Bind tenant and scope to allowed tools; validate schemas; reject unauthorised actions and prompt-injected tool requests; audit approval decisions.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-05"
+  },
+  {
+    "key": "EPIC-05.03",
+    "title": "[P0] EPIC-05.03: Register and exercise synthetic engineering tools",
+    "body": "## Scope\nRegister and exercise synthetic engineering tools.\n\n## Acceptance criteria\n- Provide read-only inventory and simulated remediation; test discovery filtering, cancellation, timeouts and blocked cross-tenant tool calls.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-05"
+  },
+  {
+    "key": "EPIC-06",
+    "title": "[P1] EPIC-06: Agent execution runtime",
+    "body": "## Objective\nAgent execution runtime.\n\n## Dependencies\nEPIC-03, EPIC-04, EPIC-05\n\n## Work items\n- [ ] EPIC-06.01: Implement bounded Agno execution\n- [ ] EPIC-06.02: Persist workflow state and recover execution\n- [ ] EPIC-06.03: Implement human approval and orchestration comparison\n\n## Exit gate\nAll child acceptance criteria verified; code, tests and raw evidence linked; known limitations documented. Do not close for scaffolding alone.",
+    "parent": null
+  },
+  {
+    "key": "EPIC-06.01",
+    "title": "[P1] EPIC-06.01: Implement bounded Agno execution",
+    "body": "## Scope\nImplement bounded Agno execution.\n\n## Acceptance criteria\n- Pin framework; implement maximum steps, time budgets and tool policy; test with deterministic model and synthetic tools.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-06"
+  },
+  {
+    "key": "EPIC-06.02",
+    "title": "[P1] EPIC-06.02: Persist workflow state and recover execution",
+    "body": "## Scope\nPersist workflow state and recover execution.\n\n## Acceptance criteria\n- Implement transactional checkpoints, idempotency and cancellation; test crash recovery without repeated side effects.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-06"
+  },
+  {
+    "key": "EPIC-06.03",
+    "title": "[P1] EPIC-06.03: Implement human approval and orchestration comparison",
+    "body": "## Scope\nImplement human approval and orchestration comparison.\n\n## Acceptance criteria\n- Persist approval request and decision; verify rejected or expired approval blocks execution; compare an equivalent LangGraph workflow with documented trade-offs.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-06"
+  },
+  {
+    "key": "EPIC-07",
+    "title": "[P1] EPIC-07: Knowledge and retrieval services",
+    "body": "## Objective\nKnowledge and retrieval services.\n\n## Dependencies\nEPIC-03\n\n## Work items\n- [ ] EPIC-07.01: Build versioned ingestion pipeline\n- [ ] EPIC-07.02: Implement tenant-scoped hybrid retrieval\n- [ ] EPIC-07.03: Evaluate retrieval quality and freshness\n\n## Exit gate\nAll child acceptance criteria verified; code, tests and raw evidence linked; known limitations documented. Do not close for scaffolding alone.",
+    "parent": null
+  },
+  {
+    "key": "EPIC-07.01",
+    "title": "[P1] EPIC-07.01: Build versioned ingestion pipeline",
+    "body": "## Scope\nBuild versioned ingestion pipeline.\n\n## Acceptance criteria\n- Use synthetic documents, stable IDs, deterministic upserts, deletion and incremental updates; test retries and duplicate ingestion.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-07"
+  },
+  {
+    "key": "EPIC-07.02",
+    "title": "[P1] EPIC-07.02: Implement tenant-scoped hybrid retrieval",
+    "body": "## Scope\nImplement tenant-scoped hybrid retrieval.\n\n## Acceptance criteria\n- PostgreSQL/pgvector and lexical ranking; citations, abstention and tenant filters; verify cross-tenant isolation and retrieval contracts.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-07"
+  },
+  {
+    "key": "EPIC-07.03",
+    "title": "[P1] EPIC-07.03: Evaluate retrieval quality and freshness",
+    "body": "## Scope\nEvaluate retrieval quality and freshness.\n\n## Acceptance criteria\n- Create a labelled synthetic corpus; record recall, grounding, freshness and latency with raw inputs and reproducible scoring.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-07"
+  },
+  {
+    "key": "EPIC-08",
+    "title": "[P1] EPIC-08: Observability and AI evaluation",
+    "body": "## Objective\nObservability and AI evaluation.\n\n## Dependencies\nEPIC-02, EPIC-05, EPIC-06, EPIC-07\n\n## Work items\n- [ ] EPIC-08.01: Instrument end-to-end OpenTelemetry traces\n- [ ] EPIC-08.02: Integrate Langfuse for model and agent evaluation\n- [ ] EPIC-08.03: Implement regression evaluation and release gate\n\n## Exit gate\nAll child acceptance criteria verified; code, tests and raw evidence linked; known limitations documented. Do not close for scaffolding alone.",
+    "parent": null
+  },
+  {
+    "key": "EPIC-08.01",
+    "title": "[P1] EPIC-08.01: Instrument end-to-end OpenTelemetry traces",
+    "body": "## Scope\nInstrument end-to-end OpenTelemetry traces.\n\n## Acceptance criteria\n- Correlate request, model, agent and tool spans; exclude sensitive payloads; test propagation and exporter failure.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-08"
+  },
+  {
+    "key": "EPIC-08.02",
+    "title": "[P1] EPIC-08.02: Integrate Langfuse for model and agent evaluation",
+    "body": "## Scope\nIntegrate Langfuse for model and agent evaluation.\n\n## Acceptance criteria\n- Pin client version; configure synthetic traces, scores and usage attribution; verify redaction and end-to-end trace visibility.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-08"
+  },
+  {
+    "key": "EPIC-08.03",
+    "title": "[P1] EPIC-08.03: Implement regression evaluation and release gate",
+    "body": "## Scope\nImplement regression evaluation and release gate.\n\n## Acceptance criteria\n- Version golden and adversarial cases, define thresholds and failure conditions; demonstrate a deliberate regression blocking CI.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-08"
+  },
+  {
+    "key": "EPIC-09",
+    "title": "[P1] EPIC-09: Kubernetes and infrastructure delivery",
+    "body": "## Objective\nKubernetes and infrastructure delivery.\n\n## Dependencies\nEPIC-02, EPIC-03, EPIC-05\n\n## Work items\n- [ ] EPIC-09.01: Package services for local Compose deployment\n- [ ] EPIC-09.02: Implement Helm and Kubernetes deployment\n- [ ] EPIC-09.03: Establish infrastructure and GitOps automation\n\n## Exit gate\nAll child acceptance criteria verified; code, tests and raw evidence linked; known limitations documented. Do not close for scaffolding alone.",
+    "parent": null
+  },
+  {
+    "key": "EPIC-09.01",
+    "title": "[P1] EPIC-09.01: Package services for local Compose deployment",
+    "body": "## Scope\nPackage services for local Compose deployment.\n\n## Acceptance criteria\n- Non-root containers, health checks and dependency readiness; document secret injection; verify a clean local install.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-09"
+  },
+  {
+    "key": "EPIC-09.02",
+    "title": "[P1] EPIC-09.02: Implement Helm and Kubernetes deployment",
+    "body": "## Scope\nImplement Helm and Kubernetes deployment.\n\n## Acceptance criteria\n- Probes, resource requests/limits, network policies and secrets references; validate manifests and test rollout/rollback on a local cluster.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-09"
+  },
+  {
+    "key": "EPIC-09.03",
+    "title": "[P1] EPIC-09.03: Establish infrastructure and GitOps automation",
+    "body": "## Scope\nEstablish infrastructure and GitOps automation.\n\n## Acceptance criteria\n- Document Terraform and GitOps choices; validate plans without deploying paid resources; demonstrate reconciliation in an approved lab.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-09"
+  },
+  {
+    "key": "EPIC-10",
+    "title": "[P1] EPIC-10: Performance and resilience engineering",
+    "body": "## Objective\nPerformance and resilience engineering.\n\n## Dependencies\nEPIC-04, EPIC-05, EPIC-06, EPIC-08, EPIC-09\n\n## Work items\n- [ ] EPIC-10.01: Implement reproducible load benchmark harness\n- [ ] EPIC-10.02: Run controlled fault injection and recovery\n- [ ] EPIC-10.03: Define and validate service objectives\n\n## Exit gate\nAll child acceptance criteria verified; code, tests and raw evidence linked; known limitations documented. Do not close for scaffolding alone.",
+    "parent": null
+  },
+  {
+    "key": "EPIC-10.01",
+    "title": "[P1] EPIC-10.01: Implement reproducible load benchmark harness",
+    "body": "## Scope\nImplement reproducible load benchmark harness.\n\n## Acceptance criteria\n- Define warm-up, sample counts, concurrency and payload sizes; record p50/p95/p99, TTFT, throughput and error rates; separate mock and real inference.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-10"
+  },
+  {
+    "key": "EPIC-10.02",
+    "title": "[P1] EPIC-10.02: Run controlled fault injection and recovery",
+    "body": "## Scope\nRun controlled fault injection and recovery.\n\n## Acceptance criteria\n- Exercise provider 429/503, stream interruption, database outage and agent crash; record recovery, isolation and resource cleanup.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-10"
+  },
+  {
+    "key": "EPIC-10.03",
+    "title": "[P1] EPIC-10.03: Define and validate service objectives",
+    "body": "## Scope\nDefine and validate service objectives.\n\n## Acceptance criteria\n- Define measured scope, SLIs, error budgets and SLO targets; record capacity limits and unmet targets without asserting production availability.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-10"
+  },
+  {
+    "key": "EPIC-11",
+    "title": "[P1] EPIC-11: Governance and security assurance",
+    "body": "## Objective\nGovernance and security assurance.\n\n## Dependencies\nEPIC-03, EPIC-05, EPIC-08, EPIC-09\n\n## Work items\n- [ ] EPIC-11.01: Maintain threat model and data flow inventory\n- [ ] EPIC-11.02: Implement supply-chain and secret assurance\n- [ ] EPIC-11.03: Map controls to AI governance frameworks\n\n## Exit gate\nAll child acceptance criteria verified; code, tests and raw evidence linked; known limitations documented. Do not close for scaffolding alone.",
+    "parent": null
+  },
+  {
+    "key": "EPIC-11.01",
+    "title": "[P1] EPIC-11.01: Maintain threat model and data flow inventory",
+    "body": "## Scope\nMaintain threat model and data flow inventory.\n\n## Acceptance criteria\n- Document identities, egress, trust boundaries, sensitive fields, threat mitigations and residual risk; verify negative controls.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-11"
+  },
+  {
+    "key": "EPIC-11.02",
+    "title": "[P1] EPIC-11.02: Implement supply-chain and secret assurance",
+    "body": "## Scope\nImplement supply-chain and secret assurance.\n\n## Acceptance criteria\n- Add dependency and container scans, SBOM, secret detection and review gates; record findings and remediation or accepted exceptions.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-11"
+  },
+  {
+    "key": "EPIC-11.03",
+    "title": "[P1] EPIC-11.03: Map controls to AI governance frameworks",
+    "body": "## Scope\nMap controls to AI governance frameworks.\n\n## Acceptance criteria\n- Map ISO/IEC 42001 themes and NIST AI RMF to evidence; record gaps, owners and limitations; explicitly avoid certification claims.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-11"
+  },
+  {
+    "key": "EPIC-12",
+    "title": "[P1] EPIC-12: Release engineering and documentation",
+    "body": "## Objective\nRelease engineering and documentation.\n\n## Dependencies\nEPIC-01, EPIC-02, EPIC-03, EPIC-04, EPIC-05, EPIC-06, EPIC-07, EPIC-08, EPIC-09, EPIC-10, EPIC-11\n\n## Work items\n- [ ] EPIC-12.01: Establish versioned releases and CI evidence\n- [ ] EPIC-12.02: Write operational runbooks and execute recovery exercise\n- [ ] EPIC-12.03: Publish reproducible end-to-end case study\n\n## Exit gate\nAll child acceptance criteria verified; code, tests and raw evidence linked; known limitations documented. Do not close for scaffolding alone.",
+    "parent": null
+  },
+  {
+    "key": "EPIC-12.01",
+    "title": "[P1] EPIC-12.01: Establish versioned releases and CI evidence",
+    "body": "## Scope\nEstablish versioned releases and CI evidence.\n\n## Acceptance criteria\n- Automated unit, integration and security checks; changelog, versioned artifacts and checksums; require passed checks before release.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-12"
+  },
+  {
+    "key": "EPIC-12.02",
+    "title": "[P1] EPIC-12.02: Write operational runbooks and execute recovery exercise",
+    "body": "## Scope\nWrite operational runbooks and execute recovery exercise.\n\n## Acceptance criteria\n- Document incident response, backup, restore and rollback; execute synthetic recovery exercise and publish postmortem.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-12"
+  },
+  {
+    "key": "EPIC-12.03",
+    "title": "[P1] EPIC-12.03: Publish reproducible end-to-end case study",
+    "body": "## Scope\nPublish reproducible end-to-end case study.\n\n## Acceptance criteria\n- Demonstrate identity, retrieval, tool calls, inference, fail-closed behaviour and audit; publish commands, raw evidence, limits and no claims of real customers.\n- Link implementation, actual test results and limitations.\n\n## Verification\nNot yet verified. Use synthetic data and approved environments.",
+    "parent": "EPIC-12"
+  }
+]
