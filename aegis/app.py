@@ -14,6 +14,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from aegis.resilience import CircuitBreaker
 from aegis.lifecycle import Admission, BoundedStream, ResponseTooLarge, bounded_bytes, close_response
 from pydantic import BaseModel, Field
 
@@ -46,7 +47,10 @@ class Completion(BaseModel):
 
 
 def create_app(*, providers=None, tenants=None, transport=None, request_timeout=30.0,
-               global_limit=32, response_limit=1_048_576, stream_limit=4_194_304):
+               global_limit=32, response_limit=1_048_576, stream_limit=4_194_304,
+               breaker_threshold=3, breaker_cooldown=15.0, max_attempts=3, breaker_clock=time.monotonic):
+    if max_attempts < 1:
+        raise ValueError('Attempt budget must be positive')
     if request_timeout <= 0 or response_limit < 1 or stream_limit < 1:
         raise ValueError('Deadline and response limits must be positive')
     providers = tuple(providers if providers is not None else [
@@ -59,6 +63,9 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                 if key in tenants:
                     raise ValueError('Tenant keys must be distinct')
                 tenants[key] = tenant
+    if len({p.name for p in providers}) != len(providers):
+        raise ValueError('Provider names must be unique')
+    circuits = {p.name: CircuitBreaker(breaker_threshold, breaker_cooldown, breaker_clock) for p in providers}
     tenant_limits = {}
     for tenant in tenants.values():
         if tenant.name in tenant_limits and tenant_limits[tenant.name] != tenant.concurrency:
@@ -86,6 +93,22 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
     async def health():
         return {'status': 'alive'}
 
+    @app.get('/readyz')
+    async def ready():
+        # This reports admission/routing readiness, not proof that inference works.
+        # Permit a recovery trial after cooldown; otherwise readiness would block it.
+        eligible = any(p.private and circuits[p.name].available() for p in providers)
+        return JSONResponse({'status': 'routing_ready' if eligible else 'routing_unavailable'},
+                            status_code=200 if eligible else 503)
+
+    @app.get('/v1/provider-health')
+    async def provider_health(request: Request, classification: Literal['internal', 'public'] = 'internal'):
+        tenant = identity(request)
+        return {'providers': [
+            {'name': p.name, **circuits[p.name].snapshot()} for p in providers
+            if p.private or (not tenant.private_only and classification == 'public')
+        ], 'source': 'passive_request_observations'}
+
     @app.post('/v1/chat/completions')
     async def chat(body: Completion, request: Request):
         tenant = identity(request)
@@ -101,7 +124,18 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
         handed_off = False
         try:
             async with asyncio.timeout_at(deadline):
+                attempts = 0
                 for p in allowed:
+                    if attempts >= max_attempts:
+                        break
+                    circuit = circuits[p.name]
+                    trial = circuit.acquire()
+                    if trial is None:
+                        audit(request_id, tenant, p.name, 'circuit_skip', started)
+                        continue
+                    attempts += 1
+                    outcome = 'neutral'
+                    stream_owns_trial = False
                     payload = body.model_dump(exclude={'classification'})
                     payload['model'] = p.model
                     headers = {'Authorization': 'Bearer ' + p.key} if p.key else {}
@@ -113,21 +147,36 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                             app.state.client.build_request('POST', p.url.rstrip('/') + '/chat/completions',
                                                            json=payload, headers=headers), stream=True)
                         if upstream.status_code in (429, 500, 502, 503, 504):
+                            outcome = 'failure'
                             audit(request_id, tenant, p.name, 'retryable_status', started)
                             continue
                         if upstream.status_code != 200:
+                            if upstream.status_code >= 500:
+                                outcome = 'failure'
                             audit(request_id, tenant, p.name, 'rejected', started)
                             raise HTTPException(502, 'Provider rejected request')
                         if body.stream:
                             if 'text/event-stream' not in upstream.headers.get('content-type','').lower():
+                                outcome = 'failure'
                                 raise HTTPException(502, 'Invalid stream content type')
+
+                            def stream_audit(event, provider=p, cb=circuit, ticket=trial):
+                                # Downstream cancellation/deadline is ambiguous; do not
+                                # count it as provider failure or certify recovery.
+                                result = ('success' if event == 'stream_closed'
+                                          else 'failure' if event == 'upstream_stream_error'
+                                          else 'neutral')
+                                cb.finish(ticket, result)
+                                audit(request_id, tenant, provider.name, event, started)
+
                             response = BoundedStream(
                                 upstream, deadline=deadline, limit=stream_limit, release=release,
-                                audit=lambda outcome, provider=p: audit(request_id, tenant, provider.name, outcome, started),
+                                audit=stream_audit,
                                 media_type='text/event-stream',
                                 headers={'X-Request-ID':request_id, 'Cache-Control':'no-store'})
                             upstream = None
                             handed_off = True
+                            stream_owns_trial = True
                             return response
                         raw = bytearray()
                         async for chunk in bounded_bytes(upstream, response_limit):
@@ -137,19 +186,27 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                             if not isinstance(data, dict) or not isinstance(data.get('choices'), list):
                                 raise ValueError('Unexpected completion format')
                         except ValueError:
+                            outcome = 'failure'
                             raise HTTPException(502, 'Invalid provider response')
                         data['model'] = body.model
+                        outcome = 'success'
                         audit(request_id, tenant, p.name, 'completed', started)
                         return JSONResponse(data, headers={'X-Request-ID':request_id, 'Cache-Control':'no-store'})
                     except ResponseTooLarge:
+                        outcome = 'failure'
                         audit(request_id, tenant, p.name, 'response_limit', started)
                         raise HTTPException(502, 'Provider response exceeded limit')
                     except httpx.RequestError:
+                        outcome = 'failure'
                         audit(request_id, tenant, p.name, 'transport_error', started)
                         continue
                     finally:
-                        if upstream is not None:
-                            await close_response(upstream)
+                        try:
+                            if upstream is not None:
+                                await close_response(upstream)
+                        finally:
+                            if not stream_owns_trial:
+                                circuit.finish(trial, outcome)
                 raise HTTPException(503, 'Eligible providers unavailable', headers={'X-Request-ID':request_id})
         except TimeoutError:
             audit(request_id, tenant, None, 'request_deadline', started)
