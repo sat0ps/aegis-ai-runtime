@@ -69,11 +69,16 @@ class BoundedStream(StreamingResponse):
         self.release = release
         self.audit = audit
         self.exhausted = False
+        self.upstream_failed = False
 
         async def relay():
-            async for chunk in bounded_bytes(upstream, limit):
-                yield chunk
-            self.exhausted = True
+            try:
+                async for chunk in bounded_bytes(upstream, limit):
+                    yield chunk
+                self.exhausted = True
+            except (httpx.RequestError, ResponseTooLarge):
+                self.upstream_failed = True
+                raise
 
         super().__init__(relay(), **kwargs)
 
@@ -93,4 +98,4 @@ class BoundedStream(StreamingResponse):
                 await close_response(self.upstream)
             finally:
                 self.release()
-                self.audit(outcome)
+                self.audit('upstream_stream_error' if self.upstream_failed else outcome)
