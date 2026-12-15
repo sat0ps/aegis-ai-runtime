@@ -12,7 +12,9 @@ from typing import Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
+
+from aegis.lifecycle import Admission, BoundedStream, ResponseTooLarge, bounded_bytes, close_response
 from pydantic import BaseModel, Field
 
 log = logging.getLogger('aegis.audit')
@@ -43,7 +45,10 @@ class Completion(BaseModel):
     max_tokens: int = Field(default=128, ge=1, le=512)
 
 
-def create_app(*, providers=None, tenants=None, transport=None):
+def create_app(*, providers=None, tenants=None, transport=None, request_timeout=30.0,
+               global_limit=32, response_limit=1_048_576, stream_limit=4_194_304):
+    if request_timeout <= 0 or response_limit < 1 or stream_limit < 1:
+        raise ValueError('Deadline and response limits must be positive')
     providers = tuple(providers if providers is not None else [
         Provider('local', os.getenv('LOCAL_URL', 'http://127.0.0.1:8080/v1'), os.getenv('LOCAL_MODEL', 'local'), True, os.getenv('LOCAL_KEY', '')),
         *([Provider('cloud', os.environ['CLOUD_URL'], os.getenv('CLOUD_MODEL', 'cloud'), False, os.getenv('CLOUD_KEY', ''))] if os.getenv('CLOUD_URL') else [])])
@@ -54,7 +59,12 @@ def create_app(*, providers=None, tenants=None, transport=None):
                 if key in tenants:
                     raise ValueError('Tenant keys must be distinct')
                 tenants[key] = tenant
-    limits = {t.name: asyncio.Semaphore(t.concurrency) for t in tenants.values()}
+    tenant_limits = {}
+    for tenant in tenants.values():
+        if tenant.name in tenant_limits and tenant_limits[tenant.name] != tenant.concurrency:
+            raise ValueError('Conflicting concurrency limits for tenant')
+        tenant_limits[tenant.name] = tenant.concurrency
+    admission = Admission(tenant_limits, global_limit)
     @asynccontextmanager
     async def lifespan(app):
         async with httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(20.0, connect=3.0), follow_redirects=False, limits=httpx.Limits(max_connections=32, max_keepalive_connections=16), trust_env=False) as client:
@@ -84,61 +94,69 @@ def create_app(*, providers=None, tenants=None, transport=None):
             raise HTTPException(503, 'No eligible provider')
         request_id = str(uuid.uuid4())
         started = time.monotonic()
-        gate = limits[tenant.name]
-        try:
-            await asyncio.wait_for(gate.acquire(), timeout=0.1)
-        except TimeoutError:
+        deadline = asyncio.get_running_loop().time() + request_timeout
+        release = admission.acquire(tenant.name)
+        if release is None:
             raise HTTPException(429, 'Concurrency limit reached', headers={'Retry-After':'1'})
         handed_off = False
         try:
-            for p in allowed:
-                payload = body.model_dump(exclude={'classification'})
-                payload['model'] = p.model
-                headers = {'Authorization': 'Bearer ' + p.key} if p.key else {}
-                try:
-                    upstream = await app.state.client.send(app.state.client.build_request('POST', p.url.rstrip('/') + '/chat/completions', json=payload, headers=headers), stream=body.stream)
-                except httpx.RequestError:
-                    audit(request_id, tenant, p.name, 'transport_error', started)
-                    continue
-                if upstream.status_code in (429, 500, 502, 503, 504):
-                    await upstream.aclose()
-                    audit(request_id, tenant, p.name, 'retryable_status', started)
-                    continue
-                if upstream.status_code != 200:
-                    await upstream.aclose()
-                    audit(request_id, tenant, p.name, 'rejected', started)
-                    raise HTTPException(502, 'Provider rejected request')
-                if body.stream:
-                    if 'text/event-stream' not in upstream.headers.get('content-type','').lower():
-                        await upstream.aclose()
-                        raise HTTPException(502, 'Invalid stream content type')
-                    async def relay(response=upstream, provider=p):
-                        outcome = 'stream_interrupted'
+            async with asyncio.timeout_at(deadline):
+                for p in allowed:
+                    payload = body.model_dump(exclude={'classification'})
+                    payload['model'] = p.model
+                    headers = {'Authorization': 'Bearer ' + p.key} if p.key else {}
+                    upstream = None
+                    try:
+                        # Stream both response types so a large JSON body is never
+                        # eagerly buffered by the HTTP client.
+                        upstream = await app.state.client.send(
+                            app.state.client.build_request('POST', p.url.rstrip('/') + '/chat/completions',
+                                                           json=payload, headers=headers), stream=True)
+                        if upstream.status_code in (429, 500, 502, 503, 504):
+                            audit(request_id, tenant, p.name, 'retryable_status', started)
+                            continue
+                        if upstream.status_code != 200:
+                            audit(request_id, tenant, p.name, 'rejected', started)
+                            raise HTTPException(502, 'Provider rejected request')
+                        if body.stream:
+                            if 'text/event-stream' not in upstream.headers.get('content-type','').lower():
+                                raise HTTPException(502, 'Invalid stream content type')
+                            response = BoundedStream(
+                                upstream, deadline=deadline, limit=stream_limit, release=release,
+                                audit=lambda outcome, provider=p: audit(request_id, tenant, provider.name, outcome, started),
+                                media_type='text/event-stream',
+                                headers={'X-Request-ID':request_id, 'Cache-Control':'no-store'})
+                            upstream = None
+                            handed_off = True
+                            return response
+                        raw = bytearray()
+                        async for chunk in bounded_bytes(upstream, response_limit):
+                            raw.extend(chunk)
                         try:
-                            async for chunk in response.aiter_bytes():
-                                yield chunk
-                            outcome = 'stream_closed'
-                        finally:
-                            await response.aclose()
-                            gate.release()
-                            audit(request_id, tenant, provider.name, outcome, started)
-                    handed_off = True
-                    return StreamingResponse(relay(), media_type='text/event-stream', headers={'X-Request-ID':request_id, 'Cache-Control':'no-store'})
-                try:
-                    data = upstream.json()
-                    if not isinstance(data, dict) or not isinstance(data.get('choices'), list):
-                        raise ValueError('Unexpected completion format')
-                except ValueError:
-                    raise HTTPException(502, 'Invalid provider response')
-                finally:
-                    await upstream.aclose()
-                data['model'] = body.model
-                audit(request_id, tenant, p.name, 'completed', started)
-                return JSONResponse(data, headers={'X-Request-ID':request_id, 'Cache-Control':'no-store'})
-            raise HTTPException(503, 'Eligible providers unavailable', headers={'X-Request-ID':request_id})
+                            data = json.loads(raw)
+                            if not isinstance(data, dict) or not isinstance(data.get('choices'), list):
+                                raise ValueError('Unexpected completion format')
+                        except ValueError:
+                            raise HTTPException(502, 'Invalid provider response')
+                        data['model'] = body.model
+                        audit(request_id, tenant, p.name, 'completed', started)
+                        return JSONResponse(data, headers={'X-Request-ID':request_id, 'Cache-Control':'no-store'})
+                    except ResponseTooLarge:
+                        audit(request_id, tenant, p.name, 'response_limit', started)
+                        raise HTTPException(502, 'Provider response exceeded limit')
+                    except httpx.RequestError:
+                        audit(request_id, tenant, p.name, 'transport_error', started)
+                        continue
+                    finally:
+                        if upstream is not None:
+                            await close_response(upstream)
+                raise HTTPException(503, 'Eligible providers unavailable', headers={'X-Request-ID':request_id})
+        except TimeoutError:
+            audit(request_id, tenant, None, 'request_deadline', started)
+            raise HTTPException(504, 'Gateway request deadline exceeded', headers={'X-Request-ID':request_id})
         finally:
             if not handed_off:
-                gate.release()
+                release()
     return app
 
 app = create_app()

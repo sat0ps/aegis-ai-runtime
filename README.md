@@ -10,7 +10,7 @@ Teams need a stable model API that does not expose model credentials, silently l
 flowchart LR
   A[Application] --> B[FastAPI reference gateway]
   B --> C[Identity + classification policy]
-  C --> D[Per-tenant concurrency gate]
+  C --> D[Tenant + process admission gate]
   D --> E[Private inference first]
   D -->|Only explicitly public, eligible tenant| F[Approved cloud fallback]
   B --> G[Metadata audit events]
@@ -22,11 +22,11 @@ flowchart LR
 
 - Versioned `/v1/chat/completions` endpoint with a deliberately limited OpenAI-compatible request shape and generated OpenAPI schema.
 - Async HTTP client with connection reuse, explicit connect/read timeouts and no redirects.
-- Tenant-scoped demo bearer keys, fixed model alias and bounded per-tenant concurrency.
+- Tenant-scoped demo bearer keys, fixed model alias and fail-fast tenant and process-wide admission limits.
 - Default internal classification, private-only tenants and fail-closed cloud fallback.
 - Eligible-provider failover for transport failures, 429 and selected 5xx responses **before** streaming starts; no provider switching after a 200 streaming response.
-- SSE passthrough and semaphore release on stream errors, request correlation ID and metadata-only audit events at INFO level.
-- Deterministic synthetic upstream, automated policy and failure tests, GitHub Actions workflow (not yet run remotely).
+- SSE passthrough, a shared upstream/streaming deadline, bounded decoded response bytes, admission release on cancellation, request correlation ID and metadata-only audit events at INFO level. See [request lifecycle](docs/request-lifecycle.md).
+- Deterministic synthetic upstream, automated policy and failure tests, GitHub Actions workflow; see the repository Actions tab for executed test results.
 
 ## Run locally
 

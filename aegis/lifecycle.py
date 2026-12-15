@@ -1,0 +1,96 @@
+"""Process-local admission and bounded upstream response lifecycle."""
+import asyncio
+import logging
+from collections.abc import Callable
+
+import httpx
+from starlette.responses import StreamingResponse
+
+log = logging.getLogger(__name__)
+
+
+class Admission:
+    """Fail-fast admission; acquire/release run on one event loop without awaits."""
+
+    def __init__(self, tenant_limits: dict[str, int], global_limit: int):
+        if global_limit < 1 or any(n < 1 for n in tenant_limits.values()):
+            raise ValueError("Admission limits must be positive")
+        self.tenant_limits = dict(tenant_limits)
+        self.global_limit = global_limit
+        self.active = 0
+        self.by_tenant = dict.fromkeys(tenant_limits, 0)
+
+    def acquire(self, tenant: str) -> Callable[[], None] | None:
+        if self.active >= self.global_limit or self.by_tenant[tenant] >= self.tenant_limits[tenant]:
+            return None
+        self.active += 1
+        self.by_tenant[tenant] += 1
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            if not released:
+                released = True
+                self.active -= 1
+                self.by_tenant[tenant] -= 1
+
+        return release
+
+
+class ResponseTooLarge(ValueError):
+    pass
+
+
+async def bounded_bytes(response: httpx.Response, limit: int):
+    """Cap decoded bytes, including responses with no Content-Length."""
+    size = 0
+    async for chunk in response.aiter_bytes():
+        size += len(chunk)
+        if size > limit:
+            raise ResponseTooLarge("Upstream response exceeded configured limit")
+        yield chunk
+
+
+async def close_response(response: httpx.Response) -> None:
+    """Allow a small, separately bounded cleanup budget after deadline expiry."""
+    try:
+        await asyncio.wait_for(response.aclose(), timeout=0.5)
+    except Exception:
+        log.warning("Upstream response cleanup failed")
+
+
+class BoundedStream(StreamingResponse):
+    """Own the upstream response and admission lease for the ASGI lifetime."""
+
+    def __init__(self, upstream: httpx.Response, *, deadline: float, limit: int,
+                 release: Callable[[], None], audit: Callable[[str], None], **kwargs):
+        self.upstream = upstream
+        self.deadline = deadline
+        self.release = release
+        self.audit = audit
+        self.exhausted = False
+
+        async def relay():
+            async for chunk in bounded_bytes(upstream, limit):
+                yield chunk
+            self.exhausted = True
+
+        super().__init__(relay(), **kwargs)
+
+    async def __call__(self, scope, receive, send):
+        outcome = "stream_interrupted"
+        try:
+            async with asyncio.timeout_at(self.deadline):
+                await super().__call__(scope, receive, send)
+            outcome = "stream_closed" if self.exhausted else "stream_interrupted"
+        except TimeoutError:
+            outcome = "stream_deadline"
+            # Headers may already be committed. Abort rather than invent a 504
+            # response or replay a partially delivered completion.
+            raise
+        finally:
+            try:
+                await close_response(self.upstream)
+            finally:
+                self.release()
+                self.audit(outcome)
