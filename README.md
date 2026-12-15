@@ -21,7 +21,7 @@ flowchart LR
 ## Implemented in v0.1
 
 - Versioned `/v1/chat/completions` endpoint with a deliberately limited OpenAI-compatible request shape and generated OpenAPI schema.
-- Async HTTP client with connection reuse, explicit connect/read timeouts and no redirects.
+- Typed OpenAI-compatible provider adapter, async HTTP connection reuse, explicit connect/read timeouts and no redirects. Expected pre-stream errors use a redacted, request-correlated [API contract](docs/provider-adapters.md).
 - Tenant-scoped demo bearer keys, fixed model alias and fail-fast tenant and process-wide admission limits.
 - Default internal classification, private-only tenants and fail-closed cloud fallback.
 - Eligible-provider failover for transport failures, 429 and selected 5xx responses **before** streaming starts; no provider switching after a 200 streaming response.

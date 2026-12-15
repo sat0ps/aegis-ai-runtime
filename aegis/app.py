@@ -5,16 +5,17 @@ import json
 import logging
 import os
 import time
-import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Literal
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from aegis.resilience import CircuitBreaker
+from aegis.providers import Message, Provider, ProviderAdapter, ProviderRequest, OpenAIAdapter
+from aegis.errors import ErrorEnvelope, GatewayError, install_error_handlers
 from aegis.contracts import ProviderProtocolError, validate_completion, validated_sse
 from aegis.lifecycle import Admission, BoundedStream, ResponseTooLarge, bounded_bytes, close_response
 from pydantic import BaseModel, Field
@@ -27,18 +28,6 @@ class Tenant:
     private_only: bool
     concurrency: int = 2
 
-@dataclass(frozen=True)
-class Provider:
-    name: str
-    url: str
-    model: str
-    private: bool
-    key: str = ''
-
-class Message(BaseModel):
-    role: Literal['system', 'user', 'assistant']
-    content: str = Field(min_length=1, max_length=16000)
-
 class Completion(BaseModel):
     model: Literal['engineering-assistant']
     messages: list[Message] = Field(min_length=1, max_length=32)
@@ -49,7 +38,8 @@ class Completion(BaseModel):
 
 def create_app(*, providers=None, tenants=None, transport=None, request_timeout=30.0,
                global_limit=32, response_limit=1_048_576, stream_limit=4_194_304,
-               breaker_threshold=3, breaker_cooldown=15.0, max_attempts=3, breaker_clock=time.monotonic):
+               breaker_threshold=3, breaker_cooldown=15.0, max_attempts=3, breaker_clock=time.monotonic,
+               adapter_factory=OpenAIAdapter):
     if max_attempts < 1:
         raise ValueError('Attempt budget must be positive')
     if request_timeout <= 0 or response_limit < 1 or stream_limit < 1:
@@ -66,6 +56,9 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                 tenants[key] = tenant
     if len({p.name for p in providers}) != len(providers):
         raise ValueError('Provider names must be unique')
+    # Preserve order within each trust tier, regardless of configured order.
+    providers = tuple(sorted(providers, key=lambda p: not p.private))
+    adapters: dict[str, ProviderAdapter] = {p.name: adapter_factory(p) for p in providers}
     circuits = {p.name: CircuitBreaker(breaker_threshold, breaker_cooldown, breaker_clock) for p in providers}
     tenant_limits = {}
     for tenant in tenants.values():
@@ -80,12 +73,14 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
             yield
     app = FastAPI(title='Aegis reference gateway', version='0.1.0', lifespan=lifespan)
 
+    install_error_handlers(app)
+
     def identity(request):
-        supplied = request.headers.get('authorization', '')
+        supplied = request.headers.get('authorization', '').encode('utf-8')
         for key, tenant in tenants.items():
-            if hmac.compare_digest(supplied, 'Bearer ' + key):
+            if hmac.compare_digest(supplied, ('Bearer ' + key).encode('utf-8')):
                 return tenant
-        raise HTTPException(401, 'Invalid credentials', headers={'WWW-Authenticate': 'Bearer'})
+        raise GatewayError(401, 'invalid_credentials', 'Invalid credentials', headers={'WWW-Authenticate': 'Bearer'})
 
     def audit(request_id, tenant, provider, outcome, started):
         log.info(json.dumps({'request_id': request_id, 'tenant': tenant.name, 'provider': provider, 'outcome': outcome, 'elapsed_ms': round((time.monotonic()-started)*1000, 2)}))
@@ -110,18 +105,20 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
             if p.private or (not tenant.private_only and classification == 'public')
         ], 'source': 'passive_request_observations'}
 
-    @app.post('/v1/chat/completions')
+    @app.post('/v1/chat/completions', responses={status: {'model': ErrorEnvelope} for status in (401, 422, 429, 502, 503, 504)})
     async def chat(body: Completion, request: Request):
         tenant = identity(request)
         allowed = [p for p in providers if p.private or (not tenant.private_only and body.classification == 'public')]
         if not allowed:
-            raise HTTPException(503, 'No eligible provider')
-        request_id = str(uuid.uuid4())
+            raise GatewayError(503, 'no_eligible_provider', 'No eligible provider')
+        request_id = request.state.request_id
         started = time.monotonic()
         deadline = asyncio.get_running_loop().time() + request_timeout
         release = admission.acquire(tenant.name)
         if release is None:
-            raise HTTPException(429, 'Concurrency limit reached', headers={'Retry-After':'1'})
+            raise GatewayError(429, 'capacity_exhausted', 'Concurrency limit reached', headers={'Retry-After':'1'})
+        provider_request = ProviderRequest(model=body.model, messages=body.messages,
+                                           stream=body.stream, max_tokens=body.max_tokens)
         handed_off = False
         try:
             async with asyncio.timeout_at(deadline):
@@ -137,16 +134,11 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                     attempts += 1
                     outcome = 'neutral'
                     stream_owns_trial = False
-                    payload = body.model_dump(exclude={'classification'})
-                    payload['model'] = p.model
-                    headers = {'Authorization': 'Bearer ' + p.key} if p.key else {}
                     upstream = None
                     try:
                         # Stream both response types so a large JSON body is never
                         # eagerly buffered by the HTTP client.
-                        upstream = await app.state.client.send(
-                            app.state.client.build_request('POST', p.url.rstrip('/') + '/chat/completions',
-                                                           json=payload, headers=headers), stream=True)
+                        upstream = await adapters[p.name].open(app.state.client, provider_request)
                         if upstream.status_code in (429, 500, 502, 503, 504):
                             outcome = 'failure'
                             audit(request_id, tenant, p.name, 'retryable_status', started)
@@ -155,11 +147,11 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                             if upstream.status_code >= 500:
                                 outcome = 'failure'
                             audit(request_id, tenant, p.name, 'rejected', started)
-                            raise HTTPException(502, 'Provider rejected request')
+                            raise GatewayError(502, 'provider_rejected', 'Provider rejected request')
                         if body.stream:
                             if upstream.headers.get('content-type','').split(';', 1)[0].strip().lower() != 'text/event-stream':
                                 outcome = 'failure'
-                                raise HTTPException(502, 'Invalid stream content type')
+                                raise GatewayError(502, 'provider_protocol_error', 'Invalid stream content type')
 
                             def stream_audit(event, provider=p, cb=circuit, ticket=trial):
                                 # Downstream cancellation/deadline is ambiguous; do not
@@ -187,14 +179,14 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                             data = validate_completion(raw, body.model)
                         except ProviderProtocolError:
                             outcome = 'failure'
-                            raise HTTPException(502, 'Invalid provider response')
+                            raise GatewayError(502, 'provider_protocol_error', 'Invalid provider response')
                         outcome = 'success'
                         audit(request_id, tenant, p.name, 'completed', started)
                         return JSONResponse(data, headers={'X-Request-ID':request_id, 'Cache-Control':'no-store'})
                     except ResponseTooLarge:
                         outcome = 'failure'
                         audit(request_id, tenant, p.name, 'response_limit', started)
-                        raise HTTPException(502, 'Provider response exceeded limit')
+                        raise GatewayError(502, 'provider_response_limit', 'Provider response exceeded limit')
                     except httpx.RequestError:
                         outcome = 'failure'
                         audit(request_id, tenant, p.name, 'transport_error', started)
@@ -206,10 +198,10 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                         finally:
                             if not stream_owns_trial:
                                 circuit.finish(trial, outcome)
-                raise HTTPException(503, 'Eligible providers unavailable', headers={'X-Request-ID':request_id})
+                raise GatewayError(503, 'providers_unavailable', 'Eligible providers unavailable')
         except TimeoutError:
             audit(request_id, tenant, None, 'request_deadline', started)
-            raise HTTPException(504, 'Gateway request deadline exceeded', headers={'X-Request-ID':request_id})
+            raise GatewayError(504, 'deadline_exceeded', 'Gateway request deadline exceeded')
         finally:
             if not handed_off:
                 release()
