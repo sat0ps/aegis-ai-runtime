@@ -85,3 +85,68 @@ Dependencies: EPIC-01, EPIC-02, EPIC-03, EPIC-04, EPIC-05, EPIC-06, EPIC-07, EPI
 - **EPIC-12.01: Establish versioned releases and CI evidence.** Automated unit, integration and security checks; changelog, versioned artifacts and checksums; require passed checks before release.
 - **EPIC-12.02: Write operational runbooks and execute recovery exercise.** Document incident response, backup, restore and rollback; execute synthetic recovery exercise and publish postmortem.
 - **EPIC-12.03: Publish reproducible end-to-end case study.** Demonstrate identity, retrieval, tool calls, inference, fail-closed behaviour and audit; publish commands, raw evidence, limits and no claims of real customers.
+
+## Production hardening acceptance criteria
+
+These are additional mandatory exit conditions for the referenced work items, not implemented features. They preserve the 12-epic scope and existing task numbering. Use synthetic data and approved infrastructure. Real inference measurements and live deployment verification must be reported separately from mocked tests.
+
+### [#6: EPIC-02.01](https://github.com/sat0ps/aegis-ai-runtime/issues/6)
+
+- [ ] Validate successful non-streaming upstream responses against typed schemas, including choices, finish reasons, model alias and usage when present; reject malformed JSON, invalid fields and oversized bodies without exposing provider internals.
+- [ ] Validate SSE framing and supported event schemas incrementally; test malformed events, truncated streams and compatibility with documented OpenAI API subset.
+
+### [#7: EPIC-02.02](https://github.com/sat0ps/aegis-ai-runtime/issues/7)
+
+- [ ] Enforce a monotonic end-to-end deadline across admission, retries, upstream I/O and streaming; an upstream that continuously emits small chunks must not bypass the total deadline.
+- [ ] Bound queues and apply backpressure; release admission leases and HTTP connections on timeout, cancellation, client disconnect and errors.
+- [ ] Implement graceful shutdown with readiness withdrawal, bounded drain and cancellation of remaining work; verify no leaked tasks or connections.
+
+### [#8: EPIC-02.03](https://github.com/sat0ps/aegis-ai-runtime/issues/8)
+
+- [ ] Implement per-provider circuit breakers with closed/open/half-open transitions, bounded recovery probes, configurable failure thresholds and cooldown; avoid counting caller errors as provider failures.
+- [ ] Separate process liveness from readiness and upstream availability; use bounded, authenticated or synthetic provider probes as appropriate; exclude unhealthy providers without violating routing policy.
+- [ ] Enforce finite retry budgets across eligible providers; distinguish failures before and after streaming starts and never silently switch providers mid-stream.
+- [ ] Define idempotency and ambiguous retry semantics; deduplicate supported requests or explicitly document when duplicate provider billing cannot be prevented. Test recovery, retry exhaustion, breaker concurrency and readiness transitions.
+
+### [#10: EPIC-03.01](https://github.com/sat0ps/aegis-ai-runtime/issues/10)
+
+- [ ] Replace static demo bearer keys in deployed mode with standard OAuth 2.0/OIDC access-token validation using a trusted issuer and JWKS; derive tenant identity and scopes from verified claims, not arbitrary request headers.
+- [ ] Test wrong issuer, audience, signature, algorithm, expiry, missing scopes and key rotation. Keep demo-key mode explicitly local-only; fail closed if identity verification is unavailable.
+
+### [#11: EPIC-03.02](https://github.com/sat0ps/aegis-ai-runtime/issues/11)
+
+- [ ] Persist authoritative tenant routing policies, classification provenance, model price versions and token/expenditure limits.
+- [ ] Use atomic PostgreSQL reservations and reconciliation with idempotency keys; reserve conservative estimated usage before dispatch, reconcile actual usage after response, and handle missing usage, cancellation and ambiguous upstream billing without releasing spend prematurely.
+- [ ] Test concurrent reservations, rollback, duplicate requests, failed reconciliation and tenant isolation; distinguish estimated spend from actual billed spend.
+
+### [#12: EPIC-03.03](https://github.com/sat0ps/aegis-ai-runtime/issues/12)
+
+- [ ] Enforce distributed per-tenant and global concurrency with Redis atomic operations and expiring, ownership-checked leases; ensure renewal/release does not remove another request's lease.
+- [ ] Enforce request and token rate limits across multiple gateway replicas; coordinate with durable budget reservations in #11 to prevent budget overshoot by race.
+- [ ] Resolve confidentiality using authenticated tenant policy and trusted classification provenance; caller labels may only make policy more restrictive, never authorise unapproved cloud routing. Unknown labels fail closed; document limitations of classification and DLP.
+- [ ] Define Redis outage, partition and lease expiry behaviour. Demonstrate two or more replicas enforcing the same limit, crash recovery, saturation and no unsafe fail-open.
+
+### [#15: EPIC-04.02](https://github.com/sat0ps/aegis-ai-runtime/issues/15)
+
+- [ ] Run live inference smoke tests against an approved real llama.cpp endpoint (and approved cloud endpoint only if available) using synthetic data; record exact model, quantisation, server and hardware configuration, request/response status, streaming and usage limitations.
+- [ ] Demonstrate that a private provider outage never sends confidential traffic to cloud. Capture observed upstream requests or equivalent network evidence; do not use employer data or credentials in evidence.
+
+### [#16: EPIC-04.03](https://github.com/sat0ps/aegis-ai-runtime/issues/16)
+
+- [ ] Compare direct inference, Aegis and a pinned Doubleword deployment on identical synthetic workloads; separate mock conformance results from real model measurements.
+- [ ] Record raw latency samples, p50/p95/p99, time to first token, throughput, error rates and resource usage with warm-up, sample counts and concurrency; report failed or unavailable paths honestly.
+
+### [#30: EPIC-08.01](https://github.com/sat0ps/aegis-ai-runtime/issues/30)
+
+- [ ] Propagate correlation identifiers and trace context through provider attempts, retries, circuit breaker decisions, admission, quota reconciliation and SSE cancellation; use bounded-cardinality metrics and redact sensitive payloads and credentials.
+- [ ] Verify spans and metrics for success, timeout, fallback denial and provider recovery; observability failure must not bypass security policy.
+
+### [#39: EPIC-10.02](https://github.com/sat0ps/aegis-ai-runtime/issues/39)
+
+- [ ] Exercise slow and trickling responses, mid-stream disconnect, circuit open/half-open recovery, unhealthy readiness, Redis outage, lease expiry, concurrent budget reservations and graceful shutdown.
+- [ ] Verify finite recovery and retry budgets, no cross-tenant leakage, correct resource release and auditable usage reconciliation. Record fault setup, expected versus actual outcome and raw evidence.
+
+### [#42: EPIC-11.01](https://github.com/sat0ps/aegis-ai-runtime/issues/42)
+
+- [ ] Document trust sources for classifications and identity, caller-controlled metadata, data egress constraints, fail-closed paths and residual risks of misclassification; never claim that labels alone detect confidential content.
+- [ ] Map controls to tests for spoofed tenant or classification headers, unauthorised fallback, quota abuse and identity failure; document assumptions and unresolved gaps.
