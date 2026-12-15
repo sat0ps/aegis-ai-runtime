@@ -28,6 +28,7 @@ flowchart LR
 - Validated text-only JSON and SSE response contracts, a shared upstream/streaming deadline, bounded decoded response bytes, admission release on cancellation, request correlation ID and metadata-only audit events at INFO level. See [request lifecycle](docs/request-lifecycle.md).
 - Per-provider circuit breakers, bounded retry attempts, passive health observations and routing readiness. See [provider resilience](docs/provider-resilience.md).
 - Process-local graceful drain with readiness withdrawal and optional authenticated operator control, plus opt-in bounded model-list checks. See [operational lifecycle](docs/operational-lifecycle.md).
+- Optional [Redis-backed distributed admission](docs/distributed-admission.md) with shared tenant/global limits and expiring ownership leases.
 - Deterministic synthetic upstream, automated policy and failure tests, GitHub Actions workflow; see the repository Actions tab for executed test results.
 
 ## Run locally
@@ -68,7 +69,7 @@ For local llama.cpp use `LOCAL_URL=http://127.0.0.1:8080/v1` and set `LOCAL_MODE
 
 ## Evidence and limitations
 
-See `docs/verification.md`, `docs/architecture.md`, `docs/roadmap.md` and `docs/backlog.md`. This version is a single-process prototype with in-memory concurrency, caller-declared classification (not DLP), no durable quotas, no real issuer interoperability evidence, no MCP transport, no Doubleword deployment, no Langfuse or Agno integration, no Kubernetes deployment, and no measured production SLO. Responses are validated against a deliberately narrow [text-only contract](docs/response-contract.md); real provider compatibility and active inference verification remain unverified. Use it on loopback only. Cloud fallback can incur duplicate inference charges after ambiguous network failures. No benchmark result or compliance certification is claimed.
+See `docs/verification.md`, `docs/architecture.md`, `docs/roadmap.md` and `docs/backlog.md`. This version is a reference prototype with optional shared Redis admission (other runtime state remains process-local), caller-declared classification (not DLP), no durable quotas, no real issuer interoperability evidence, no MCP transport, no Doubleword deployment, no Langfuse or Agno integration, no Kubernetes deployment, and no measured production SLO. Responses are validated against a deliberately narrow [text-only contract](docs/response-contract.md); real provider compatibility and active inference verification remain unverified. Use it on loopback only. Cloud fallback can incur duplicate inference charges after ambiguous network failures. No benchmark result or compliance certification is claimed.
 
 ## Licence
 

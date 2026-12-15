@@ -4,6 +4,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import math
 import os
 import time
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -18,10 +19,11 @@ from aegis.resilience import CircuitBreaker
 from aegis.drain import DrainController, DrainMiddleware
 from aegis.health import ModelHealth
 from aegis.identity import OIDCSettings, JWKSVerifier
+from aegis.distributed import RedisSettings, RedisAdmission
 from aegis.providers import Message, Provider, ProviderAdapter, ProviderRequest, OpenAIAdapter
 from aegis.errors import ErrorEnvelope, GatewayError, install_error_handlers
 from aegis.contracts import ProviderProtocolError, validate_completion, validated_sse
-from aegis.lifecycle import Admission, BoundedStream, ResponseTooLarge, bounded_bytes, close_response
+from aegis.lifecycle import Admission, BoundedStream, ResponseTooLarge, bounded_bytes, close_response, release_admission
 from pydantic import BaseModel, Field
 
 log = logging.getLogger('aegis.audit')
@@ -47,10 +49,11 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                drain_key=None, active_health=False, probe_interval=15.0,
                probe_timeout=2.0, probe_max_age=45.0, probe_clock=time.monotonic,
                auth_mode=None, oidc_settings=None, tenant_policies=None,
-               auth_transport=None, auth_clock=time.monotonic):
+               auth_transport=None, auth_clock=time.monotonic,
+               admission_mode=None, redis_settings=None):
     if max_attempts < 1:
         raise ValueError('Attempt budget must be positive')
-    if request_timeout <= 0 or response_limit < 1 or stream_limit < 1:
+    if not math.isfinite(request_timeout) or request_timeout <= 0 or response_limit < 1 or stream_limit < 1:
         raise ValueError('Deadline and response limits must be positive')
     providers = tuple(providers if providers is not None else [
         Provider('local', os.getenv('LOCAL_URL', 'http://127.0.0.1:8080/v1'), os.getenv('LOCAL_MODEL', 'local'), True, os.getenv('LOCAL_KEY', '')),
@@ -107,6 +110,14 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
             raise ValueError('Conflicting concurrency limits for tenant')
         tenant_limits[tenant.name] = tenant.concurrency
     admission = Admission(tenant_limits, global_limit)
+    admission_mode = admission_mode if admission_mode is not None else os.getenv('AEGIS_ADMISSION_MODE', 'local')
+    if admission_mode not in {'local', 'redis'}:
+        raise ValueError('Invalid admission mode')
+    if admission_mode == 'redis':
+        redis_settings = redis_settings or RedisSettings(os.getenv('AEGIS_REDIS_URL', ''),
+                                                         os.getenv('AEGIS_REDIS_NAMESPACE', 'aegis'))
+    elif redis_settings is not None or os.getenv('AEGIS_REDIS_URL'):
+        raise ValueError('Redis configuration requires Redis admission mode')
     drain = DrainController(drain_timeout, cancel_grace)
     drain_key = drain_key if drain_key is not None else os.getenv('AEGIS_DRAIN_KEY', '')
     if drain_key and (len(drain_key) < 32 or not drain_key.isascii() or any(c.isspace() for c in drain_key)):
@@ -129,6 +140,15 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                     transport=auth_transport, timeout=httpx.Timeout(5.0, connect=2.0),
                     follow_redirects=False, limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
                     trust_env=False))
+            if redis_settings is not None:
+                redis_client = await stack.enter_async_context(redis_settings.connect())
+                # Fixed leases cover the total inference deadline plus transport
+                # and cleanup allowance. No renewable short lease can expire
+                # during normally bounded inference.
+                lease_ttl_ms = math.ceil((request_timeout + 2 * redis_settings.timeout + 1.0) * 1000)
+                app.state.distributed_admission = RedisAdmission(redis_client, redis_settings,
+                                                                 tenant_limits, global_limit, lease_ttl_ms)
+                await app.state.distributed_admission.initialize()
             if not drain.tasks:
                 drain.accepting = True
             probe_task = None
@@ -149,6 +169,7 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
 
     app.state.drain = drain
     app.state.model_health = model_health
+    app.state.distributed_admission = None
     app.add_middleware(DrainMiddleware, controller=drain)
     install_error_handlers(app)
 
@@ -193,6 +214,9 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
         eligible = drain.accepting and any(p.private and circuits[p.name].available()
                                           and (model_health is None or model_health.usable(p.name))
                                           for p in providers)
+        if eligible and redis_settings is not None:
+            eligible = (app.state.distributed_admission is not None
+                        and await app.state.distributed_admission.ready())
         return JSONResponse({'status': 'routing_ready' if eligible else 'routing_unavailable'},
                             status_code=200 if eligible else 503)
 
@@ -227,7 +251,14 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
         request_id = request.state.request_id
         started = time.monotonic()
         deadline = asyncio.get_running_loop().time() + request_timeout
-        release = admission.acquire(tenant.name)
+        try:
+            async with asyncio.timeout_at(deadline):
+                if redis_settings is not None:
+                    release = await app.state.distributed_admission.acquire(tenant.name)
+                else:
+                    release = admission.acquire(tenant.name)
+        except TimeoutError:
+            raise GatewayError(504, 'deadline_exceeded', 'Gateway request deadline exceeded') from None
         if release is None:
             raise GatewayError(429, 'capacity_exhausted', 'Concurrency limit reached', headers={'Retry-After':'1'})
         provider_request = ProviderRequest(model=body.model, messages=body.messages,
@@ -320,7 +351,7 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
             raise GatewayError(504, 'deadline_exceeded', 'Gateway request deadline exceeded')
         finally:
             if not handed_off:
-                release()
+                await release_admission(release)
     return app
 
 app = create_app()

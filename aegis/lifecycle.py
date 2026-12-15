@@ -1,7 +1,8 @@
 """Process-local admission and bounded upstream response lifecycle."""
 import asyncio
+import inspect
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 import httpx
 from starlette.responses import StreamingResponse
@@ -38,6 +39,12 @@ class Admission:
         return release
 
 
+async def release_admission(release: Callable[[], None | Awaitable[None]]) -> None:
+    result = release()
+    if inspect.isawaitable(result):
+        await result
+
+
 class ResponseTooLarge(ValueError):
     pass
 
@@ -64,7 +71,7 @@ class BoundedStream(StreamingResponse):
     """Own the upstream response and admission lease for the ASGI lifetime."""
 
     def __init__(self, upstream: httpx.Response, *, deadline: float, limit: int,
-                 release: Callable[[], None], audit: Callable[[str], None],
+                 release: Callable[[], None | Awaitable[None]], audit: Callable[[str], None],
                  transform: Callable[[AsyncIterator[bytes]], AsyncIterator[bytes]] | None = None, **kwargs):
         self.upstream = upstream
         self.deadline = deadline
@@ -100,5 +107,7 @@ class BoundedStream(StreamingResponse):
             try:
                 await close_response(self.upstream)
             finally:
-                self.release()
-                self.audit('upstream_stream_error' if self.upstream_failed else outcome)
+                try:
+                    await release_admission(self.release)
+                finally:
+                    self.audit('upstream_stream_error' if self.upstream_failed else outcome)

@@ -3,3 +3,4 @@ httpx==0.28.1
 pydantic==2.13.5
 uvicorn>=0.34,<1
 PyJWT[crypto]==2.15.1
+redis==8.2.1
