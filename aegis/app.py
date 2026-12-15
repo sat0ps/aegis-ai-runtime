@@ -1,11 +1,12 @@
 """Single-process reference gateway. No prompts or completions are logged."""
 import asyncio
 import hmac
+import ipaddress
 import json
 import logging
 import os
 import time
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Literal
 
@@ -16,6 +17,7 @@ from fastapi.responses import JSONResponse
 from aegis.resilience import CircuitBreaker
 from aegis.drain import DrainController, DrainMiddleware
 from aegis.health import ModelHealth
+from aegis.identity import OIDCSettings, JWKSVerifier
 from aegis.providers import Message, Provider, ProviderAdapter, ProviderRequest, OpenAIAdapter
 from aegis.errors import ErrorEnvelope, GatewayError, install_error_handlers
 from aegis.contracts import ProviderProtocolError, validate_completion, validated_sse
@@ -43,7 +45,9 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                breaker_threshold=3, breaker_cooldown=15.0, max_attempts=3, breaker_clock=time.monotonic,
                adapter_factory=OpenAIAdapter, drain_timeout=10.0, cancel_grace=1.0,
                drain_key=None, active_health=False, probe_interval=15.0,
-               probe_timeout=2.0, probe_max_age=45.0, probe_clock=time.monotonic):
+               probe_timeout=2.0, probe_max_age=45.0, probe_clock=time.monotonic,
+               auth_mode=None, oidc_settings=None, tenant_policies=None,
+               auth_transport=None, auth_clock=time.monotonic):
     if max_attempts < 1:
         raise ValueError('Attempt budget must be positive')
     if request_timeout <= 0 or response_limit < 1 or stream_limit < 1:
@@ -51,13 +55,46 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
     providers = tuple(providers if providers is not None else [
         Provider('local', os.getenv('LOCAL_URL', 'http://127.0.0.1:8080/v1'), os.getenv('LOCAL_MODEL', 'local'), True, os.getenv('LOCAL_KEY', '')),
         *([Provider('cloud', os.environ['CLOUD_URL'], os.getenv('CLOUD_MODEL', 'cloud'), False, os.getenv('CLOUD_KEY', ''))] if os.getenv('CLOUD_URL') else [])])
-    if tenants is None:
+    auth_mode = auth_mode if auth_mode is not None else os.getenv('AEGIS_AUTH_MODE', 'demo')
+    if auth_mode not in {'demo', 'oidc'}:
+        raise ValueError('Invalid authentication mode')
+    verifier = None
+    injected_demo = tenants is not None
+    if auth_mode == 'oidc':
+        if tenants or os.getenv('AEGIS_PRIVATE_KEY') or os.getenv('AEGIS_PUBLIC_KEY'):
+            raise ValueError('Demo credentials cannot be configured in OIDC mode')
         tenants = {}
-        for env, tenant in [('AEGIS_PRIVATE_KEY', Tenant('private-team', True)), ('AEGIS_PUBLIC_KEY', Tenant('public-team', False))]:
-            if key := os.getenv(env):
-                if key in tenants:
-                    raise ValueError('Tenant keys must be distinct')
-                tenants[key] = tenant
+        settings = oidc_settings or OIDCSettings.from_env()
+        verifier = JWKSVerifier(settings, auth_clock)
+        if tenant_policies is None:
+            try:
+                raw = json.loads(os.getenv('AEGIS_TENANT_POLICIES', '{}'))
+                if not isinstance(raw, dict):
+                    raise ValueError()
+                tenant_policies = {key: Tenant(**value) for key, value in raw.items()}
+            except (ValueError, TypeError):
+                raise ValueError('Invalid tenant policy configuration') from None
+        tenant_policies = dict(tenant_policies)
+        if not tenant_policies or any(
+            not isinstance(key, str) or not key or len(key) > 128
+            or not isinstance(t, Tenant) or not isinstance(t.name, str) or not t.name
+            or type(t.private_only) is not bool or type(t.concurrency) is not int or t.concurrency < 1
+            for key, t in tenant_policies.items()
+        ):
+            raise ValueError('Invalid tenant policy configuration')
+        policies = tenant_policies
+    else:
+        if oidc_settings is not None or tenant_policies is not None:
+            raise ValueError('OIDC settings require OIDC authentication mode')
+        if tenants is None:
+            tenants = {}
+            for env, tenant in [('AEGIS_PRIVATE_KEY', Tenant('private-team', True)), ('AEGIS_PUBLIC_KEY', Tenant('public-team', False))]:
+                if key := os.getenv(env):
+                    if key in tenants:
+                        raise ValueError('Tenant keys must be distinct')
+                    tenants[key] = tenant
+        tenants = dict(tenants)
+        policies = tenants
     if len({p.name for p in providers}) != len(providers):
         raise ValueError('Provider names must be unique')
     # Preserve order within each trust tier, regardless of configured order.
@@ -65,7 +102,7 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
     adapters: dict[str, ProviderAdapter] = {p.name: adapter_factory(p) for p in providers}
     circuits = {p.name: CircuitBreaker(breaker_threshold, breaker_cooldown, breaker_clock) for p in providers}
     tenant_limits = {}
-    for tenant in tenants.values():
+    for tenant in policies.values():
         if tenant.name in tenant_limits and tenant_limits[tenant.name] != tenant.concurrency:
             raise ValueError('Conflicting concurrency limits for tenant')
         tenant_limits[tenant.name] = tenant.concurrency
@@ -81,8 +118,17 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                                max_age=probe_max_age, clock=probe_clock) if active_health else None
     @asynccontextmanager
     async def lifespan(app):
-        async with httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(20.0, connect=3.0), follow_redirects=False, limits=httpx.Limits(max_connections=32, max_keepalive_connections=16), trust_env=False) as client:
+        async with AsyncExitStack() as stack:
+            client = await stack.enter_async_context(httpx.AsyncClient(
+                transport=transport, timeout=httpx.Timeout(20.0, connect=3.0),
+                follow_redirects=False, limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+                trust_env=False))
             app.state.client = client
+            if verifier:
+                app.state.auth_client = await stack.enter_async_context(httpx.AsyncClient(
+                    transport=auth_transport, timeout=httpx.Timeout(5.0, connect=2.0),
+                    follow_redirects=False, limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
+                    trust_env=False))
             if not drain.tasks:
                 drain.accepting = True
             probe_task = None
@@ -106,12 +152,32 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
     app.add_middleware(DrainMiddleware, controller=drain)
     install_error_handlers(app)
 
-    def identity(request):
-        supplied = request.headers.get('authorization', '').encode('utf-8')
+    async def identity(request, required_scope):
+        supplied = request.headers.get('authorization', '')
+        if verifier is not None:
+            tenant_id = await verifier.verify(app.state.auth_client, supplied, required_scope)
+            tenant = policies.get(tenant_id)
+            if tenant is None:
+                raise GatewayError(403, 'tenant_not_authorised', 'Access not authorised')
+            return tenant
+        if not injected_demo:
+            # Environment demo keys are only for local synthetic tests. Bind the
+            # service to loopback and do not enable untrusted proxy headers.
+            try:
+                local = request.client is not None and ipaddress.ip_address(request.client.host).is_loopback
+            except ValueError:
+                local = False
+            if not local:
+                raise GatewayError(403, 'demo_local_only', 'Demo authentication is local only')
         for key, tenant in tenants.items():
-            if hmac.compare_digest(supplied, ('Bearer ' + key).encode('utf-8')):
+            if hmac.compare_digest(supplied.encode('utf-8'), ('Bearer ' + key).encode('utf-8')):
                 return tenant
         raise GatewayError(401, 'invalid_credentials', 'Invalid credentials', headers={'WWW-Authenticate': 'Bearer'})
+
+    def eligible_provider(p, tenant, classification):
+        # A caller's label is not trusted evidence of confidentiality. Until a
+        # trusted classifier is integrated, OIDC mode is private-only.
+        return p.private or (auth_mode == 'demo' and not tenant.private_only and classification == 'public')
 
     def audit(request_id, tenant, provider, outcome, started):
         log.info(json.dumps({'request_id': request_id, 'tenant': tenant.name, 'provider': provider, 'outcome': outcome, 'elapsed_ms': round((time.monotonic()-started)*1000, 2)}))
@@ -132,11 +198,11 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
 
     @app.get('/v1/provider-health')
     async def provider_health(request: Request, classification: Literal['internal', 'public'] = 'internal'):
-        tenant = identity(request)
+        tenant = await identity(request, 'aegis:health:read')
         return {'providers': [
             {'name': p.name, **circuits[p.name].snapshot(),
              'model_list_status': model_health.status(p.name) if model_health else 'disabled'} for p in providers
-            if p.private or (not tenant.private_only and classification == 'public')
+            if eligible_provider(p, tenant, classification)
         ], 'source': 'passive_request_observations',
             'model_check': 'active_model_list' if model_health else 'disabled'}
 
@@ -152,10 +218,10 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
             return JSONResponse({'status': 'drained' if not remaining else 'drain_incomplete',
                                  'remaining': remaining}, status_code=200 if not remaining else 503)
 
-    @app.post('/v1/chat/completions', responses={status: {'model': ErrorEnvelope} for status in (401, 422, 429, 502, 503, 504)})
+    @app.post('/v1/chat/completions', responses={status: {'model': ErrorEnvelope} for status in (401, 403, 422, 429, 502, 503, 504)})
     async def chat(body: Completion, request: Request):
-        tenant = identity(request)
-        allowed = [p for p in providers if p.private or (not tenant.private_only and body.classification == 'public')]
+        tenant = await identity(request, 'aegis:inference')
+        allowed = [p for p in providers if eligible_provider(p, tenant, body.classification)]
         if not allowed:
             raise GatewayError(503, 'no_eligible_provider', 'No eligible provider')
         request_id = request.state.request_id

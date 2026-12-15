@@ -22,8 +22,8 @@ flowchart LR
 
 - Versioned `/v1/chat/completions` endpoint with a deliberately limited OpenAI-compatible request shape and generated OpenAPI schema.
 - Typed OpenAI-compatible provider adapter, async HTTP connection reuse, explicit connect/read timeouts and no redirects. Expected pre-stream errors use a redacted, request-correlated [API contract](docs/provider-adapters.md).
-- Tenant-scoped demo bearer keys, fixed model alias and fail-fast tenant and process-wide admission limits.
-- Default internal classification, private-only tenants and fail-closed cloud fallback.
+- Local demo bearer keys or opt-in RS256 [OIDC access-token validation](docs/identity.md) with scoped tenant policy; fixed model alias and fail-fast tenant and process-wide admission limits.
+- Default internal classification, private-only tenants and fail-closed demo cloud fallback. OIDC mode blocks caller-authorised cloud egress pending trusted classification.
 - Eligible-provider failover for transport failures, 429 and selected 5xx responses **before** streaming starts; no provider switching after a 200 streaming response.
 - Validated text-only JSON and SSE response contracts, a shared upstream/streaming deadline, bounded decoded response bytes, admission release on cancellation, request correlation ID and metadata-only audit events at INFO level. See [request lifecycle](docs/request-lifecycle.md).
 - Per-provider circuit breakers, bounded retry attempts, passive health observations and routing readiness. See [provider resilience](docs/provider-resilience.md).
@@ -68,7 +68,7 @@ For local llama.cpp use `LOCAL_URL=http://127.0.0.1:8080/v1` and set `LOCAL_MODE
 
 ## Evidence and limitations
 
-See `docs/verification.md`, `docs/architecture.md`, `docs/roadmap.md` and `docs/backlog.md`. This version is a single-process prototype with in-memory concurrency, caller-declared classification (not DLP), no durable quotas, no OAuth/OIDC, no MCP transport, no Doubleword deployment, no Langfuse or Agno integration, no Kubernetes deployment, and no measured production SLO. Responses are validated against a deliberately narrow [text-only contract](docs/response-contract.md); real provider compatibility and active inference verification remain unverified. Use it on loopback only. Cloud fallback can incur duplicate inference charges after ambiguous network failures. No benchmark result or compliance certification is claimed.
+See `docs/verification.md`, `docs/architecture.md`, `docs/roadmap.md` and `docs/backlog.md`. This version is a single-process prototype with in-memory concurrency, caller-declared classification (not DLP), no durable quotas, no real issuer interoperability evidence, no MCP transport, no Doubleword deployment, no Langfuse or Agno integration, no Kubernetes deployment, and no measured production SLO. Responses are validated against a deliberately narrow [text-only contract](docs/response-contract.md); real provider compatibility and active inference verification remain unverified. Use it on loopback only. Cloud fallback can incur duplicate inference charges after ambiguous network failures. No benchmark result or compliance certification is claimed.
 
 ## Licence
 
