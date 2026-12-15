@@ -6,6 +6,7 @@ import pytest
 
 from aegis.app import Provider, Tenant, create_app
 from aegis.lifecycle import Admission, BoundedStream, ResponseTooLarge
+from aegis.mock import synthetic_completion
 
 PROVIDERS = [
     Provider("local", "http://local/v1", "local", True),
@@ -30,7 +31,7 @@ async def post(c, key="a", **body):
 
 
 def good():
-    return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+    return httpx.Response(200, json=synthetic_completion(content="ok"))
 
 
 def test_admission_global_tenant_and_idempotent_release():
@@ -138,13 +139,13 @@ class Chunks(httpx.AsyncByteStream):
 
 @pytest.mark.asyncio
 async def test_nonstream_body_limit_closes_response():
-    upstream = Chunks([b"x" * 40, b"x" * 40])
+    upstream = Chunks([b"x" * 300, b"x" * 300])
     calls = 0
     def handler(req):
         nonlocal calls
         calls += 1
         return httpx.Response(200, stream=upstream) if calls == 1 else good()
-    app = make(handler, response_limit=64, global_limit=1)
+    app = make(handler, response_limit=512, global_limit=1)
     async with app.router.lifespan_context(app), client(app) as c:
         assert (await post(c)).status_code == 502
         assert upstream.closed
@@ -153,7 +154,7 @@ async def test_nonstream_body_limit_closes_response():
 
 @pytest.mark.asyncio
 async def test_trickling_stream_has_absolute_deadline():
-    upstream = Chunks([b"data: a\n\n"] * 30, delay=0.02)
+    upstream = Chunks([b": heartbeat\n\n"] * 30, delay=0.02)
     seen = []
     def handler(req):
         seen.append(req.url.host)
@@ -171,7 +172,7 @@ async def test_trickling_stream_has_absolute_deadline():
 
 @pytest.mark.asyncio
 async def test_stream_byte_limit_releases_slot_without_fallback():
-    upstream = Chunks([b"data: " + b"x"*40 + b"\n\n"] * 3)
+    upstream = Chunks([b": " + b"x"*40 + b"\n\n"] * 3)
     seen = []
     def handler(req):
         seen.append(req.url.host)

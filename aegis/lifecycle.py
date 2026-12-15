@@ -1,10 +1,11 @@
 """Process-local admission and bounded upstream response lifecycle."""
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 
 import httpx
 from starlette.responses import StreamingResponse
+from aegis.contracts import ProviderProtocolError
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +64,8 @@ class BoundedStream(StreamingResponse):
     """Own the upstream response and admission lease for the ASGI lifetime."""
 
     def __init__(self, upstream: httpx.Response, *, deadline: float, limit: int,
-                 release: Callable[[], None], audit: Callable[[str], None], **kwargs):
+                 release: Callable[[], None], audit: Callable[[str], None],
+                 transform: Callable[[AsyncIterator[bytes]], AsyncIterator[bytes]] | None = None, **kwargs):
         self.upstream = upstream
         self.deadline = deadline
         self.release = release
@@ -73,10 +75,11 @@ class BoundedStream(StreamingResponse):
 
         async def relay():
             try:
-                async for chunk in bounded_bytes(upstream, limit):
+                chunks = bounded_bytes(upstream, limit)
+                async for chunk in transform(chunks) if transform else chunks:
                     yield chunk
                 self.exhausted = True
-            except (httpx.RequestError, ResponseTooLarge):
+            except (httpx.RequestError, ResponseTooLarge, ProviderProtocolError):
                 self.upstream_failed = True
                 raise
 

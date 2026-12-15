@@ -2,6 +2,7 @@ import asyncio
 import httpx
 import pytest
 from aegis.app import create_app, Provider, Tenant
+from aegis.mock import synthetic_completion, synthetic_chunk, sse
 
 P = [Provider('local','http://local/v1','local-model',True), Provider('cloud','http://cloud/v1','cloud-model',False)]
 T = {'private-key':Tenant('private',True,1),'public-key':Tenant('public',False,1)}
@@ -11,7 +12,7 @@ def auth(key='public-key'): return {'Authorization':'Bearer '+key}
 
 def setup(handler): return create_app(providers=P, tenants=T, transport=httpx.MockTransport(handler))
 
-def ok(req): return httpx.Response(200,json={'model':'provider-model','choices':[{'message':{'content':'ok'}}]})
+def ok(req): return httpx.Response(200,json=synthetic_completion('provider-model','ok'))
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('key,classification,expected,calls', [('private-key','public',503,['local']),('public-key','internal',503,['local']),('public-key','public',200,['local','cloud'])])
@@ -59,7 +60,7 @@ async def test_concurrency_and_recovery():
 
 @pytest.mark.asyncio
 async def test_stream_passthrough():
-    app=setup(lambda r:httpx.Response(200,headers={'Content-Type':'text/event-stream'},content=b'data: hello\n\ndata: [DONE]\n\n'))
+    app=setup(lambda r:httpx.Response(200,headers={'Content-Type':'text/event-stream'},content=sse(synthetic_chunk())+sse(synthetic_chunk(content='',finish_reason='stop'))+b'data: [DONE]\n\n'))
     async with app.router.lifespan_context(app), httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://test') as c:
         for _ in range(2):
             r=await c.post('/v1/chat/completions',json={**BODY,'stream':True},headers=auth())
@@ -96,7 +97,7 @@ async def test_stream_failure_never_switches_provider():
     seen=[]
     class BrokenStream(httpx.AsyncByteStream):
         async def __aiter__(self):
-            yield b'data: partial\n\n'
+            yield sse(synthetic_chunk(content='partial'))
             raise httpx.ReadError('broken stream')
     def handler(req):
         seen.append(req.url.host)
