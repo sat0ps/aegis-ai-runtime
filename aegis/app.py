@@ -14,6 +14,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from aegis.resilience import CircuitBreaker
+from aegis.drain import DrainController, DrainMiddleware
+from aegis.health import ModelHealth
 from aegis.providers import Message, Provider, ProviderAdapter, ProviderRequest, OpenAIAdapter
 from aegis.errors import ErrorEnvelope, GatewayError, install_error_handlers
 from aegis.contracts import ProviderProtocolError, validate_completion, validated_sse
@@ -39,7 +41,9 @@ class Completion(BaseModel):
 def create_app(*, providers=None, tenants=None, transport=None, request_timeout=30.0,
                global_limit=32, response_limit=1_048_576, stream_limit=4_194_304,
                breaker_threshold=3, breaker_cooldown=15.0, max_attempts=3, breaker_clock=time.monotonic,
-               adapter_factory=OpenAIAdapter):
+               adapter_factory=OpenAIAdapter, drain_timeout=10.0, cancel_grace=1.0,
+               drain_key=None, active_health=False, probe_interval=15.0,
+               probe_timeout=2.0, probe_max_age=45.0, probe_clock=time.monotonic):
     if max_attempts < 1:
         raise ValueError('Attempt budget must be positive')
     if request_timeout <= 0 or response_limit < 1 or stream_limit < 1:
@@ -66,13 +70,40 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
             raise ValueError('Conflicting concurrency limits for tenant')
         tenant_limits[tenant.name] = tenant.concurrency
     admission = Admission(tenant_limits, global_limit)
+    drain = DrainController(drain_timeout, cancel_grace)
+    drain_key = drain_key if drain_key is not None else os.getenv('AEGIS_DRAIN_KEY', '')
+    if drain_key and (len(drain_key) < 32 or not drain_key.isascii() or any(c.isspace() for c in drain_key)):
+        raise ValueError('Drain key must be at least 32 ASCII characters without whitespace')
+    if drain_key and drain_key in tenants:
+        raise ValueError('Drain key must differ from tenant keys')
+    active_health = active_health or os.getenv('AEGIS_ACTIVE_HEALTH') == '1'
+    model_health = ModelHealth(providers, interval=probe_interval, timeout=probe_timeout,
+                               max_age=probe_max_age, clock=probe_clock) if active_health else None
     @asynccontextmanager
     async def lifespan(app):
         async with httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(20.0, connect=3.0), follow_redirects=False, limits=httpx.Limits(max_connections=32, max_keepalive_connections=16), trust_env=False) as client:
             app.state.client = client
-            yield
+            if not drain.tasks:
+                drain.accepting = True
+            probe_task = None
+            try:
+                if model_health is not None:
+                    await model_health.probe_once(client)
+                    probe_task = asyncio.create_task(model_health.run(client))
+                yield
+            finally:
+                drain.begin()
+                if probe_task is not None:
+                    probe_task.cancel()
+                    await asyncio.gather(probe_task, return_exceptions=True)
+                remaining = await drain.stop()
+                if remaining:
+                    log.warning('Drain cancellation grace expired with %d tasks remaining', remaining)
     app = FastAPI(title='Aegis reference gateway', version='0.1.0', lifespan=lifespan)
 
+    app.state.drain = drain
+    app.state.model_health = model_health
+    app.add_middleware(DrainMiddleware, controller=drain)
     install_error_handlers(app)
 
     def identity(request):
@@ -93,7 +124,9 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
     async def ready():
         # This reports admission/routing readiness, not proof that inference works.
         # Permit a recovery trial after cooldown; otherwise readiness would block it.
-        eligible = any(p.private and circuits[p.name].available() for p in providers)
+        eligible = drain.accepting and any(p.private and circuits[p.name].available()
+                                          and (model_health is None or model_health.usable(p.name))
+                                          for p in providers)
         return JSONResponse({'status': 'routing_ready' if eligible else 'routing_unavailable'},
                             status_code=200 if eligible else 503)
 
@@ -101,9 +134,23 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
     async def provider_health(request: Request, classification: Literal['internal', 'public'] = 'internal'):
         tenant = identity(request)
         return {'providers': [
-            {'name': p.name, **circuits[p.name].snapshot()} for p in providers
+            {'name': p.name, **circuits[p.name].snapshot(),
+             'model_list_status': model_health.status(p.name) if model_health else 'disabled'} for p in providers
             if p.private or (not tenant.private_only and classification == 'public')
-        ], 'source': 'passive_request_observations'}
+        ], 'source': 'passive_request_observations',
+            'model_check': 'active_model_list' if model_health else 'disabled'}
+
+    if drain_key:
+        @app.post('/-/drain', include_in_schema=False)
+        async def operator_drain(request: Request):
+            supplied = request.headers.get('authorization', '').encode('utf-8')
+            expected = ('Bearer ' + drain_key).encode('ascii')
+            if not hmac.compare_digest(supplied, expected):
+                raise GatewayError(401, 'invalid_credentials', 'Invalid credentials',
+                                   headers={'WWW-Authenticate': 'Bearer'})
+            remaining = await drain.stop()
+            return JSONResponse({'status': 'drained' if not remaining else 'drain_incomplete',
+                                 'remaining': remaining}, status_code=200 if not remaining else 503)
 
     @app.post('/v1/chat/completions', responses={status: {'model': ErrorEnvelope} for status in (401, 422, 429, 502, 503, 504)})
     async def chat(body: Completion, request: Request):
@@ -126,6 +173,9 @@ def create_app(*, providers=None, tenants=None, transport=None, request_timeout=
                 for p in allowed:
                     if attempts >= max_attempts:
                         break
+                    if model_health is not None and not model_health.usable(p.name):
+                        audit(request_id, tenant, p.name, 'model_check_skip', started)
+                        continue
                     circuit = circuits[p.name]
                     trial = circuit.acquire()
                     if trial is None:
